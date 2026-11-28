@@ -270,6 +270,8 @@
    raw:SAFE(b.text),ws:keyWords(+b.a,+b.b).map(SAFE),cam:String(b.cam||''),tr:String(b.tr||''),snd:String(b.snd||''),...flds(b.fields||{})};
    const e2=String(b.effect2||'');x.alt=e2&&e2!==x.effect&&e2!=='cta'&&R[e2]?{...x,effect:e2,...flds(b.fields2||{}),alt:null}:null;   // a second effect on the same beat
    return x});
+  // Effects that draw photos on a canvas (carouselWide) need them loaded first.
+  try{BANK.preload([...new Set(BEATS.flatMap(b=>[...b.photos,...(b.alt?b.alt.photos:[])]))])}catch(e){}
   BIG.length=0;
   BEATS.forEach((b,k)=>BIG.push([b.a,k===BEATS.length-1?DUR+1:b.end,b.big?b.big.split(/\s+/).map(w=>b.accent?w+'*':w).join(' '):'',b.sub,b.eyebrow,b.behind?1:0]));
   BIGT=new Set(BIG.map(r=>tk(r[0])));

@@ -6,6 +6,7 @@
  *
  *   reels-file.php/<key>/bank/<file>
  *   reels-file.php/<key>/projects/<slug>/<file>
+ *   reels-file.php/<key>/library/<effect>.jpg   (stills for the Effects page, from .private/data/reels/library/img)
  *
  * The key (reels_token(), valid about 12 hours, handed out to the signed-in admin) sits in the
  * path, so relative links inside the overlay keep working and the sandboxed preview frames,
@@ -58,7 +59,16 @@ $types = [
 ];
 $ext = strtolower(pathinfo($rel, PATHINFO_EXTENSION));
 $slug = null;
-if (str_starts_with($rel, 'bank/')) {
+$path = null;
+if (preg_match('#^library/([A-Za-z0-9-]+\.jpg)$#', $rel, $m)) {
+    // Effect stills for the Effects page, kept in the admin's private data folder.
+    $lib = realpath(data_path('reels/library/img'));
+    $path = $lib === false ? false : realpath("$lib/{$m[1]}");
+    if ($path === false || !is_file($path) || !str_starts_with($path, $lib . '/')) {
+        reels_file_fail();
+    }
+    $cache = 'private, max-age=86400';
+} elseif (str_starts_with($rel, 'bank/')) {
     if (!isset($types[$ext]) || $ext === 'mp4') {
         reels_file_fail();
     }
@@ -70,9 +80,11 @@ if (str_starts_with($rel, 'bank/')) {
     reels_file_fail();
 }
 
-$path = realpath("$root/$rel");
-if ($path === false || !is_file($path) || !str_starts_with($path, $root . '/')) {
-    reels_file_fail();
+if ($path === null) {
+    $path = realpath("$root/$rel");
+    if ($path === false || !is_file($path) || !str_starts_with($path, $root . '/')) {
+        reels_file_fail();
+    }
 }
 
 $origin = (is_https() ? 'https://' : 'http://') . preg_replace('/[^A-Za-z0-9.:\[\]-]/', '', (string) ($_SERVER['HTTP_HOST'] ?? 'localhost'));

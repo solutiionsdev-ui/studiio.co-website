@@ -130,6 +130,30 @@ const REEL_CAMERA = ['' => 'As filmed', 'punch' => 'Punch in', 'push' => 'Slow p
 const REEL_TRANSITIONS = ['' => 'Cut', 'blur' => 'Blur', 'flash' => 'Flash', 'dark' => 'Dip to black'];
 const REEL_SOUNDS = ['' => 'Auto', 'whoosh' => 'Whoosh', 'pop' => 'Pop', 'hit' => 'Hit', 'glitch' => 'Glitch', 'none' => 'Silent'];
 
+/** What each beat sheet choice does, for the Effects page. */
+const REEL_SHEET_NOTES = [
+    'cam' => [
+        ''      => 'Keeps the framing as filmed (the package already changes framing every few seconds on raw takes).',
+        'punch' => 'Jumps in 1.3x at the start of the beat and holds. A classic punch-in on a key line.',
+        'push'  => 'Pushes in slowly, up to 1.15x, through the beat. Builds tension.',
+        'step'  => 'Steps in twice, 1.3x then 1.6x. For a punchline or a reaction.',
+    ],
+    'tr' => [
+        ''      => 'A straight cut.',
+        'blur'  => 'The picture blurs out and back in around the start of the beat. A soft change of topic or framing.',
+        'flash' => 'A quick white flash. Punchlines and reveals.',
+        'dark'  => 'Dips to black and back. The start of a new section.',
+    ],
+    'snd' => [
+        ''       => 'Automatic: a soft whoosh on each big word, plus the effect’s own sounds.',
+        'whoosh' => 'A whoosh at the start of the beat.',
+        'pop'    => 'A short pop.',
+        'hit'    => 'A low hit, for weight.',
+        'glitch' => 'A short glitch.',
+        'none'   => 'No sound at all in this beat.',
+    ],
+];
+
 /** Video effects (engine/vfx.py changes the picture itself): kind => [label, options]. */
 const REEL_VFX = [
     'bg'      => ['Background swap', ['color']],
@@ -447,7 +471,7 @@ function reel_create(array $in): array
    Background jobs: prepare, auto beats, preview, render
    -------------------------------------------------------------------------- */
 
-const REEL_JOB_KINDS = ['prepare', 'auto', 'preview', 'render'];
+const REEL_JOB_KINDS = ['prepare', 'auto', 'preview', 'render', 'library'];
 
 function reel_job_dir(string $slug, string $kind): string
 {
@@ -540,6 +564,16 @@ function reel_job_progress(string $slug, array $job, string $log): array
             return ['done' => $count, 'total' => $total, 'label' => $label];
         case 'preview':
             return ['label' => str_contains($log, 'overlaps:') ? 'Rendering preview frames' : 'Checking overlaps'];
+        case 'library':
+            $done = 0;
+            $total = 0;
+            $label = 'Starting';
+            foreach (explode("\n", $log) as $line) {
+                if (preg_match('#^(\d+)/(\d+)\s+(.+)$#', trim($line), $m)) {
+                    [$done, $total, $label] = [(int) $m[1], (int) $m[2], $m[3]];
+                }
+            }
+            return ['done' => $done, 'total' => $total, 'label' => $label];
         default:
             return ['label' => 'Splitting into beats'];
     }
@@ -626,6 +660,20 @@ function reel_job_start(string $slug, string $kind, array $opts = []): array
                 $job['times'] = $times;
                 $cmd = $q($py) . " engine/overlap.py " . $q($proj) . '; '
                     . $q($py) . ' engine/preview.py ' . $q($proj) . ' ' . implode(' ', array_map(static fn($t) => sprintf('%.2f', $t), $times));
+                break;
+            case 'library':
+                // Stills of every effect over this reel, for the Effects page (tools/reels_library.py).
+                reel_dir($slug);
+                reel_sync_overlay($slug);
+                $spec = reel_job_dir($slug, $kind) . 'spec.json';
+                write_atomic($spec, encode_json([
+                    'effects' => array_map(static fn($n, $e) => ['name' => $n, 'photos' => (int) ($e[1]['p'] ?? 0)], array_keys(REEL_EFFECTS), REEL_EFFECTS),
+                    'transitions' => array_values(array_filter(array_keys(REEL_TRANSITIONS))),
+                ]));
+                $out = data_path('reels/library');
+                @mkdir("$out/img", 0775, true);
+                write_atomic("$out/library.json", encode_json(['slug' => $slug, 'started_at' => gmdate('c')] + (read_json_file("$out/library.json", []) ?: [])));
+                $cmd = $q($py) . ' ' . $q(ADMIN_DIR . '/tools/reels_library.py') . ' ' . $q($proj) . ' ' . $q($spec) . ' ' . $q($out);
                 break;
             case 'render':
                 reel_dir($slug);
@@ -1148,6 +1196,50 @@ function reel_payload(string $slug): array
         'vfx'     => array_map(static fn($k, $v) => ['kind' => $k, 'label' => $v[0], 'opts' => $v[1]], array_keys(REEL_VFX), REEL_VFX),
         'sheet'   => ['cam' => REEL_CAMERA, 'tr' => REEL_TRANSITIONS, 'snd' => REEL_SOUNDS],
         'statuses' => REEL_STATUSES,
+    ];
+}
+
+/**
+ * The Effects page: every effect the editor can use (with a still of each, made over one of your reels by
+ * tools/reels_library.py into .private/data/reels/library/), the video effects and the beat sheet choices.
+ */
+function reel_library(): array
+{
+    $root = reels_require();
+    $vfxNotes = [];
+    foreach (explode("\n", (string) @file_get_contents("$root/EFFECTS.md")) as $line) {
+        if (preg_match('/^\|\s*`[A-Za-z0-9]+`\s*\|\s*([^|]+)\|\s*([^|]+)\|\s*`([a-z]+)`\s*\|/', $line, $m) && isset(REEL_VFX[$m[3]])) {
+            $vfxNotes[$m[3]] = ['say' => trim($m[1]), 'good' => trim($m[2])];
+        }
+    }
+    $pics = [];
+    foreach (glob(data_path('reels/library/img/') . '*.jpg') ?: [] as $f) {
+        $pics[basename($f, '.jpg')] = (int) filemtime($f);
+    }
+    $made = read_json_file(data_path('reels/library/library.json'), null);
+    $slug = is_array($made) && is_string($made['slug'] ?? null) && preg_match('/^[a-z0-9][a-z0-9-]{0,62}$/', $made['slug']) ? $made['slug'] : '';
+    $reels = [];
+    foreach (reels_list() as $r) {
+        if (is_file("$root/projects/{$r['slug']}/project.json") && is_file("$root/projects/{$r['slug']}/src/main.mp4")) {
+            $reels[] = ['slug' => $r['slug'], 'title' => $r['title']];
+        }
+    }
+    $sheet = [];
+    foreach (['cam' => REEL_CAMERA, 'tr' => REEL_TRANSITIONS, 'snd' => REEL_SOUNDS] as $kind => $choices) {
+        foreach ($choices as $k => $label) {
+            $sheet[$kind][] = ['key' => $k, 'label' => $label, 'note' => REEL_SHEET_NOTES[$kind][$k] ?? ''];
+        }
+    }
+    return [
+        'effects'  => array_map(static fn($c) => $c + ['own' => isset(REEL_OWN_NOTES[$c['name']])], reel_catalog()),
+        'groups'   => REEL_GROUPS,
+        'vfx'      => array_map(static fn($k, $v) => ['kind' => $k, 'label' => $v[0], 'say' => $vfxNotes[$k]['say'] ?? '', 'good' => $vfxNotes[$k]['good'] ?? ''], array_keys(REEL_VFX), REEL_VFX),
+        'sheet'    => $sheet,
+        'previews' => $pics,
+        'made'     => is_array($made) ? $made : null,
+        'job'      => $slug !== '' && is_dir("$root/projects/$slug") ? reel_job_read($slug, 'library') : null,
+        'reels'    => $reels,
+        'base'     => 'reels-file.php/' . reels_token() . '/',
     ];
 }
 

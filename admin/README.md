@@ -15,6 +15,7 @@ What it manages today:
 | Payments | Invoices and payments across all clients: received, outstanding, per month, CSV export, and the private "how to pay" text for invoices. |
 | Leads | Enquiries from the contact form: status, private notes, reply, CSV export, **Add to pipeline**. Stored privately, never in Git. |
 | Reels | (this Mac only) Client reels edited with Reels Montage PRO: beats, an effect per beat, live preview, chat with Claude, preview frames, render |
+| Effects | (this Mac only) Every effect the reel editor can use, with a picture of each drawn over one of your reels, plus the video effects and the beat sheet's camera moves, transitions and sounds |
 | Ask Claude | Send a task to Claude Code; review its changes; publish or discard |
 | Publish | (this Mac) commit + push the changes you pick → Hostinger deploys `main` |
 | Raw JSON | Any content file directly (services, articles, sectors…), with the same checks |
@@ -118,6 +119,8 @@ The **Reels** page is an editor for client reels, built on Reels Montage PRO in 
 
 Where things live: the engine project (video, transcript, masks, `beats.json`, `overlay.html`, `out.mp4`) in `~/reels-montage-pro/projects/<reel>/`; the client, status, chat and job logs in `.private/data/reels/`. The plan is `beats.json`; before a preview or render the panel copies it into the project's `overlay.html` as a marked `STUDIIO BEATS` block (from `lib/reels-bridge.js`), so the engine itself is unchanged. Reels Montage PRO is a paid, personal-use package: nothing from it is copied into this (public) repository.
 
+**Effects** (in the menu, and **Effects library** on the Reels page) lists everything the editor can use: every effect by group (with a STUDIIO tag on the ones the admin draws itself), the video effects, and the beat sheet's camera moves, transitions and sounds. Search finds effects by name, use or what they need ("photos", "numbers"); click one to see what to fill in. **Draw the pictures** runs `tools/reels_library.py` as a job on the reel you pick (about 30 seconds): it draws every effect with sample content over that reel in a hidden copy (`projects/.studiio-library-*`, removed afterwards) and keeps the stills in `.private/data/reels/library/`.
+
 You can also work on a reel in Claude Code directly: `cd ~/reels-montage-pro`, start `claude`, and ask it to edit `projects/<reel>/beats.json`. The panel picks the changes up.
 
 ---
@@ -179,6 +182,7 @@ admin/
   lib/reels-bridge.js  turns beats.json into effects inside the engine's overlay.html
   reels-file.php     serves the engine's overlay, bank and reel files to the editor (key in the URL)
   tools/reels_auto.py  reads the engine's automatic plan for a new reel
+  tools/reels_library.py  draws a still of every effect over a reel, for the Effects page
   tools/setup.php    create/update the private config
   tools/check-content.php  validate content/*.json
   tools/check-crm.php      validate the Pipeline settings and templates

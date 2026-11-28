@@ -645,3 +645,33 @@ label.inline span { color: var(--muted); }
 .sheet-table .sub, .sheet-table td.sub { color: var(--muted); font-size: 12px; }
 .sheet-table td:nth-child(3) { max-width: 260px; }
 @media (max-width: 720px) { .beat-sheet-picks { grid-template-columns: 1fr; } }
+
+/* Effects library (Reels) */
+.lib-status { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 10px 12px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 14px; }
+.lib-status .note { flex-basis: 100%; }
+.lib-reel { display: flex; gap: 6px; align-items: center; }
+.lib-reel select { width: auto; min-height: 32px; padding: 4px 8px; font-size: 13px; }
+.lib-bar { display: grid; gap: 10px; margin-bottom: 18px; }
+.lib-bar input[type=search] { max-width: 420px; }
+.lib-tabs { flex-wrap: wrap; }
+.lib-section { margin-bottom: 26px; }
+.lib-section h2 { font-size: 17px; margin: 0 0 4px; }
+.lib-section > p { margin: 0 0 10px; }
+.lib-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); gap: 12px; margin-top: 10px; }
+.lib-grid.small-cards { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); }
+.lib-card { display: grid; align-content: start; gap: 5px; padding: 8px; text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; font: inherit; color: inherit; }
+button.lib-card { cursor: pointer; }
+button.lib-card:hover, button.lib-card:focus-visible { border-color: var(--ink); }
+.lib-card.text { padding: 12px; }
+.lib-pic { display: block; aspect-ratio: 9 / 16; border-radius: 8px; overflow: hidden; background: var(--paper-2); }
+.lib-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.lib-nopic { display: flex; height: 100%; align-items: center; justify-content: center; font: 500 12px var(--f-mono); color: var(--muted); padding: 8px; text-align: center; }
+.lib-card.with-pic .lib-pic { aspect-ratio: 16 / 9; }
+.lib-card.with-pic .lib-pic img { object-position: 50% 30%; }
+.lib-name { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; justify-content: space-between; }
+.lib-name b.mono { font-size: 13px; font-weight: 600; }
+.lib-own { font: 600 10px var(--f-mono); letter-spacing: .06em; color: #fff; background: var(--accent); border-radius: 4px; padding: 1px 5px; }
+.lib-say { font-size: 13px; color: var(--ink-2); }
+.lib-good { font-size: 12px; color: var(--muted); }
+.lib-big { width: min(100%, 300px); aspect-ratio: 9 / 16; object-fit: cover; border-radius: 12px; display: block; }
+.lib-fill { margin: 0; padding-left: 18px; }

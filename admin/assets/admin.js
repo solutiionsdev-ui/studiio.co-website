@@ -208,6 +208,7 @@ const NAV = [
   ['payments', 'Payments'],
   ['leads', 'Leads'],
   ['reels', 'Reels'],
+  ['effects', 'Effects'],
   ['label', 'Claude Code'],
   ['claude', 'Ask Claude'],
   ['publish', 'Publish'],
@@ -224,7 +225,7 @@ function renderShell() {
         <a class="side-logo" href="#/overview"><img src="../img/studiio-logo.svg" alt="STUDIIO.CO"></a>
         <div class="side-tag">Admin · ${S.backend === 'github' ? 'Online' : 'This Mac'}</div>
         <nav class="nav" aria-label="Admin">
-          ${NAV.filter(([id]) => id !== 'reels' || S.reels).map(([id, label]) => id === 'label'
+          ${NAV.filter(([id]) => !['reels', 'effects'].includes(id) || S.reels).map(([id, label]) => id === 'label'
             ? html`<div class="nav-label">${label}</div>`
             : html`<a href="#/${id}" data-nav="${id}"><span>${label}</span><span class="badge" data-badge="${id}" hidden></span></a>`)}
         </nav>
@@ -1911,7 +1912,7 @@ async function crmClientPage(el, page, id) {
 /* ---------- Reels (client reels edited with Reels Montage PRO on this Mac) ---------- */
 
 const REEL_STATUS = { editing: 'Editing', review: 'Client review', approved: 'Approved', delivered: 'Delivered' };
-const REEL_JOB = { prepare: 'Preparing the video', auto: 'Splitting into beats', preview: 'Preview frames', render: 'Rendering the video' };
+const REEL_JOB = { prepare: 'Preparing the video', auto: 'Splitting into beats', preview: 'Preview frames', render: 'Rendering the video', library: 'Drawing the effect pictures' };
 /** Fill in the beat sheet keys a beats.json written before them doesn't have yet (reels.php adds them on save). */
 function normBeats(doc) {
   (doc?.beats || []).forEach((b) => {
@@ -2034,7 +2035,7 @@ PAGES.reels = async (el, page) => {
   if (!page.alive()) return;
   const render = () => put(el, html`
     <div class="page-head"><div><h1>Reels</h1><p>Client reels edited with Reels Montage PRO on this Mac. Each video is split into beats, one per spoken phrase. Pick an effect for each beat, or tell Claude what to change.</p></div>
-      <div class="head-actions"><button class="btn btn-primary" type="button" data-new>New reel</button></div></div>
+      <div class="head-actions"><a class="btn" href="#/effects">Effects library</a><button class="btn btn-primary" type="button" data-new>New reel</button></div></div>
     ${d.reels.length ? html`<table class="table"><thead><tr><th>Reel</th><th>Client</th><th>Status</th><th>Progress</th></tr></thead><tbody>
       ${d.reels.map((r) => html`<tr data-slug="${r.slug}" tabindex="0">
         <td><b>${r.title}</b><div class="sub">${[r.duration ? fmtT(r.duration) : '', r.beats ? plural(r.beats, 'beat') : '', r.rendered ? 'rendered' : ''].filter(Boolean).join(' · ') || 'new'}</div></td>
@@ -2053,6 +2054,114 @@ PAGES.reels = async (el, page) => {
     if (!page.alive() || !d.reels.some((r) => r.job?.status === 'running')) return;
     try { d = await api('reels'); if (page.alive()) render(); } catch (e) { /* try again next time */ }
   }, 3000));
+};
+
+/* ---------- Effects: everything the reel editor can use, with a picture of each (this Mac only) ---------- */
+PAGES.effects = async (el, page) => {
+  if (!S.reels) {
+    put(el, html`<div class="page-head"><div><h1>Effects</h1><p>The effects library lives with the reel editor, on the Mac that has Reels Montage PRO. Open the admin there: <code>http://localhost:4380/admin/</code></p></div></div>`);
+    return;
+  }
+  let d = await api('reels-library');
+  if (!page.alive()) return;
+  let q = '';
+  let tab = 'all';
+  const sections = [
+    ...Object.entries(d.groups).map(([id, label]) => ({ id, label, kind: 'fx' })),
+    { id: 'vfx', label: 'Video effects', kind: 'vfx' },
+    { id: 'cam', label: 'Camera moves', kind: 'sheet' },
+    { id: 'tr', label: 'Transitions', kind: 'sheet' },
+    { id: 'snd', label: 'Sounds', kind: 'sheet' },
+  ];
+  const pic = (name) => (d.previews[name] ? `${d.base}library/${name}.jpg?v=${d.previews[name]}` : '');
+  const has = (...texts) => !q || texts.join(' ').toLowerCase().includes(q);
+  const fill = (f) => [f.s && ['Text', f.s], f.i && ['List', f.i], f.n && ['Number', f.n], 'p' in f && ['Photos', f.p ? `at least ${f.p}` : 'optional']].filter(Boolean);
+  const reelName = (slug) => d.reels.find((r) => r.slug === slug)?.title || slug;
+  const picBox = (name, alt) => html`<span class="lib-pic">${pic(name) ? html`<img src="${pic(name)}" alt="${alt}" loading="lazy">` : html`<span class="lib-nopic">${alt}</span>`}</span>`;
+
+  const items = (s) => {
+    if (s.kind === 'fx') return d.effects.filter((e) => e.group === s.id && has(e.name, e.say, e.good, s.label, ...fill(e.fields).map(([k, v]) => `${k} ${v}`))).map((e) => html`
+      <button type="button" class="lib-card" data-fx="${e.name}">${picBox(e.name, e.name)}
+        <span class="lib-name"><b class="mono">${e.name}</b>${e.own ? html`<span class="lib-own">STUDIIO</span>` : ''}</span>
+        <span class="lib-say">${e.say}</span>${e.good ? html`<span class="lib-good">Good for ${e.good}</span>` : ''}</button>`);
+    if (s.kind === 'vfx') return d.vfx.filter((v) => has(v.kind, v.label, v.say, v.good, s.label)).map((v) => html`
+      <div class="lib-card text"><span class="lib-name"><b>${v.label}</b><span class="mono muted small">${v.kind}</span></span>
+        ${v.say ? html`<span class="lib-say">${v.say}</span>` : ''}${v.good ? html`<span class="lib-good">Good for ${v.good}</span>` : ''}
+        <span class="lib-good">Add it under Video effects, below the beats. Shows in Preview frames and the render.</span></div>`);
+    return d.sheet[s.id].filter((c) => has(c.label, c.note, s.label)).map((c) => html`
+      <div class="lib-card text${s.id === 'tr' && pic('tr-' + c.key) ? ' with-pic' : ''}">${s.id === 'tr' && c.key && pic('tr-' + c.key) ? picBox('tr-' + c.key, c.label) : ''}
+        <span class="lib-name"><b>${c.label}</b>${c.key === '' ? html`<span class="muted small">default</span>` : ''}</span><span class="lib-say">${c.note}</span></div>`);
+  };
+  const renderList = () => {
+    const shown = sections.filter((s) => tab === 'all' || tab === s.id).map((s) => [s, items(s)]).filter(([, list]) => list.length);
+    put($('[data-lib-list]', el), shown.length ? html`${shown.map(([s, list]) => html`<section class="lib-section">
+        <h2>${s.label} <span class="muted small">${list.length}</span></h2>
+        ${s.kind === 'sheet' ? html`<p class="muted small">Set per beat in the editor: click a beat, then ${s.id === 'cam' ? 'Camera' : s.id === 'tr' ? 'Into this beat' : 'Sound'}.</p>` : ''}
+        <div class="lib-grid${s.kind === 'fx' ? '' : ' small-cards'}">${list}</div></section>`)}` : html`<div class="empty">Nothing matches “${q}”.</div>`);
+  };
+  const renderStatus = () => {
+    const job = d.job;
+    const p = job?.progress || {};
+    put($('[data-lib-status]', el), job?.status === 'running'
+      ? html`<span class="spinner"></span> Drawing the pictures over “${reelName(d.made?.slug)}”… ${p.total ? `${Math.round((100 * p.done) / p.total)}%` : ''}`
+      : html`<span>${d.made?.made_at ? `Pictures drawn ${fmtDate(d.made.made_at)} over “${reelName(d.made.slug)}”.` : 'No pictures yet: draw them over one of your reels.'}</span>
+        ${d.reels.length ? html`<label class="lib-reel">Reel <select data-lib-reel>${d.reels.map((r) => html`<option value="${r.slug}" ${r.slug === d.made?.slug ? 'selected' : ''}>${r.title}</option>`)}</select></label>
+          <button class="btn btn-sm" type="button" data-lib-make>${d.made?.made_at ? 'Redraw the pictures' : 'Draw the pictures'}</button><span class="muted">About 30 seconds.</span>` : html`<span class="muted">Make a reel first.</span>`}
+        ${job?.status === 'failed' ? html`<div class="note warn small">The last try failed.<pre class="log small">${job.log || ''}</pre></div>` : ''}`);
+  };
+  put(el, html`
+    <div class="page-head"><div><h1>Effects</h1>
+      <p>Everything the reel editor can use: ${d.effects.length} effects, ${d.vfx.length} video effects, and the beat sheet’s camera moves, transitions and sounds. Click an effect to see what to fill in.</p></div>
+      <div class="head-actions"><a class="btn" href="#/reels">Reels</a></div></div>
+    <div class="lib-status small" data-lib-status></div>
+    <div class="lib-bar">
+      <input type="search" data-q placeholder="Search: photos, numbers, map, comment…" aria-label="Search the effects">
+      <div class="seg lib-tabs" role="group" aria-label="Show">${[['all', 'All'], ...sections.map((s) => [s.id, s.label])].map(([id, label]) => html`<button type="button" class="tab" data-tab="${id}" aria-pressed="${id === tab}">${label}</button>`)}</div>
+    </div>
+    <div data-lib-list></div>`);
+  renderStatus();
+  renderList();
+
+  const poll = async () => {
+    try { d = await api('reels-library'); } catch (e) { return; }
+    if (!page.alive()) return;
+    renderStatus();
+    if (d.job?.status !== 'running') { renderList(); return; }
+    page.timers.push(setTimeout(poll, 2000));
+  };
+  if (d.job?.status === 'running') page.timers.push(setTimeout(poll, 2000));
+
+  el.addEventListener('input', (e) => { if (e.target.matches('[data-q]')) { q = e.target.value.trim().toLowerCase(); renderList(); } });
+  el.addEventListener('click', async (e) => {
+    const t = e.target;
+    const tb = t.closest('[data-tab]');
+    if (tb) { tab = tb.dataset.tab; $$('[data-tab]', el).forEach((b) => b.setAttribute('aria-pressed', String(b === tb))); renderList(); return; }
+    if (t.closest('[data-lib-make]')) {
+      try {
+        const r = await api('reels-library-make', { method: 'POST', body: { slug: $('[data-lib-reel]', el).value } });
+        d.job = r.job;
+        d.made = { ...(d.made || {}), slug: $('[data-lib-reel]', el).value };
+        renderStatus();
+        page.timers.push(setTimeout(poll, 2000));
+      } catch (err) { showError(err); }
+      return;
+    }
+    const card = t.closest('[data-fx]');
+    if (card) {
+      const fx = d.effects.find((x) => x.name === card.dataset.fx);
+      const group = d.groups[fx.group];
+      const rows = fill(fx.fields);
+      openPanel(html`
+        <div class="drawer-head"><h2 class="mono">${fx.name}</h2><button class="icon-btn" type="button" data-close aria-label="Close">✕</button></div>
+        ${pic(fx.name) ? html`<img class="lib-big" src="${pic(fx.name)}" alt="${fx.name} over your reel">` : ''}
+        <p><b>${fx.say}</b>${fx.good ? html`<br><span class="muted">Good for ${fx.good}.</span>` : ''}</p>
+        <dl class="dl"><dt>Where</dt><dd>${group}${['back'].includes(fx.group) ? ' (behind you: your head and body stay in front)' : fx.group === 'full' ? ' (fills the screen for the beat)' : ''}</dd>
+          <dt>From</dt><dd>${fx.own ? 'STUDIIO (drawn by the admin)' : 'Reels Montage PRO'}</dd>
+          <dt>You fill in</dt><dd>${rows.length ? html`<ul class="lib-fill">${rows.map(([k, v]) => html`<li><b>${k}</b>: ${v}</li>`)}</ul>` : 'Nothing: it uses the words of the phrase.'}</dd></dl>
+        <div class="note small">In a reel: click a beat, open its effect menu, and pick <b class="mono">${fx.name}</b> under ${group}. Or ask the chat: “use ${fx.name} at 0:07”.</div>
+        ${fx.own ? '' : html`<p class="small"><a href="${d.base}bank/gallery.html" target="_blank" rel="noopener">Watch the package effects move ↗</a></p>`}`);
+    }
+  });
 };
 
 async function reelEditor(el, page, slug) {

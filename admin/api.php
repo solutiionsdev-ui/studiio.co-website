@@ -311,6 +311,12 @@ switch ("$method $action") {
 
     /* ---- reel editor (this Mac only, see lib/reels.php) ---- */
 
+    case 'GET reels-library':
+        respond(reel_library());
+
+    case 'POST reels-library-make':
+        respond(['job' => reel_job_start($str('slug'), 'library')]);
+
     case 'GET reels':
         respond(['reels' => reels_list(), 'clients' => reel_clients(), 'statuses' => REEL_STATUSES]);
 

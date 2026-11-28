@@ -120,6 +120,16 @@ const REEL_OWN_NOTES = [
     'sideCard'    => ['a tall photo slides in, words light up beside it', 'one example with a short line about it'],
 ];
 
+/**
+ * Beat sheet choices, set per beat like the HAQQ film sheets: the camera move, the transition into the
+ * beat and its sound ('' is the default). The camera becomes a zoom video effect (engine/vfx.py), the
+ * transition is drawn by lib/reels-bridge.js (blur through the engine's glass layer), the sound is a cue
+ * in engine/sfx2.py's set.
+ */
+const REEL_CAMERA = ['' => 'As filmed', 'punch' => 'Punch in', 'push' => 'Slow push in', 'step' => 'Step zoom'];
+const REEL_TRANSITIONS = ['' => 'Cut', 'blur' => 'Blur', 'flash' => 'Flash', 'dark' => 'Dip to black'];
+const REEL_SOUNDS = ['' => 'Auto', 'whoosh' => 'Whoosh', 'pop' => 'Pop', 'hit' => 'Hit', 'glitch' => 'Glitch', 'none' => 'Silent'];
+
 /** Video effects (engine/vfx.py changes the picture itself): kind => [label, options]. */
 const REEL_VFX = [
     'bg'      => ['Background swap', ['color']],
@@ -241,6 +251,7 @@ function reel_meta(string $slug): array
         'created_at' => '',
         'updated_at' => '',
         'source'     => null,
+        'sheet'      => null,
     ], $m, ['slug' => $slug]);
 }
 
@@ -759,23 +770,42 @@ function reel_beats_validate(string $slug, mixed $doc): array
             $errors[] = "Beat $n: unknown effect \"$effect\".";
             $effect = '';
         }
-        $f = is_array($b['fields'] ?? null) ? $b['fields'] : [];
-        $items = [];
-        foreach (array_slice(is_array($f['items'] ?? null) ? $f['items'] : [], 0, 10) as $it) {
-            $t = reel_text($it, 80);
-            if ($t !== '') {
-                $items[] = $t;
+        $fields = static function (mixed $f) use ($photos, $n, &$errors): array {
+            $f = is_array($f) ? $f : [];
+            $items = [];
+            foreach (array_slice(is_array($f['items'] ?? null) ? $f['items'] : [], 0, 10) as $it) {
+                $t = reel_text($it, 80);
+                if ($t !== '') {
+                    $items[] = $t;
+                }
             }
-        }
-        $pics = [];
-        foreach (array_slice(is_array($f['photos'] ?? null) ? $f['photos'] : [], 0, 12) as $p) {
-            $p = (string) $p;
-            if (!isset($photos[$p])) {
-                $errors[] = "Beat $n uses a photo that isn't in this reel: $p";
-                continue;
+            $pics = [];
+            foreach (array_slice(is_array($f['photos'] ?? null) ? $f['photos'] : [], 0, 12) as $p) {
+                $p = (string) $p;
+                if (!isset($photos[$p])) {
+                    $errors[] = "Beat $n uses a photo that isn't in this reel: $p";
+                    continue;
+                }
+                $pics[] = $p;
             }
-            $pics[] = $p;
+            return ['say' => reel_text($f['say'] ?? '', 140), 'items' => $items, 'number' => reel_text($f['number'] ?? '', 14), 'photos' => $pics];
+        };
+        $effect2 = (string) ($b['effect2'] ?? '');
+        if ($effect2 === 'none' || $effect2 === $effect) {
+            $effect2 = '';
         }
+        if ($effect2 !== '' && (!isset(REEL_EFFECTS[$effect2]) || $effect2 === 'cta')) {
+            $errors[] = "Beat $n: \"$effect2\" can't be a second effect.";
+            $effect2 = '';
+        }
+        $pick = static function (string $key, array $choices, string $what) use ($b, $n, &$errors): string {
+            $v = (string) ($b[$key] ?? '');
+            if (!isset($choices[$v])) {
+                $errors[] = "Beat $n: unknown $what \"$v\".";
+                return '';
+            }
+            return $v;
+        };
         $beats[] = [
             'a'       => $a,
             'b'       => $e,
@@ -786,12 +816,12 @@ function reel_beats_validate(string $slug, mixed $doc): array
             'sub'     => reel_text($b['sub'] ?? '', 60),
             'behind'  => !empty($b['behind']),
             'effect'  => $effect === 'none' ? '' : $effect,
-            'fields'  => [
-                'say'    => reel_text($f['say'] ?? '', 140),
-                'items'  => $items,
-                'number' => reel_text($f['number'] ?? '', 14),
-                'photos' => $pics,
-            ],
+            'fields'  => $fields($b['fields'] ?? null),
+            'effect2' => $effect2,
+            'fields2' => $fields($effect2 !== '' ? ($b['fields2'] ?? null) : null),
+            'cam'     => $pick('cam', REEL_CAMERA, 'camera move'),
+            'tr'      => $pick('tr', REEL_TRANSITIONS, 'transition'),
+            'snd'     => $pick('snd', REEL_SOUNDS, 'sound'),
         ];
     }
     if (!$beats) {
@@ -799,6 +829,16 @@ function reel_beats_validate(string $slug, mixed $doc): array
     }
     $accents = count(array_filter($beats, static fn($b) => $b['accent'] && $b['big'] !== ''));
     $warnings = $accents > 3 ? ["$accents accent words: the style guide says 3 at most."] : [];
+    $shots = read_json_file(reel_dir($slug) . '/shots.json', [0]);
+    foreach ($beats as $i => $b) {
+        $n = $i + 1;
+        if ($b['effect2'] !== '' && $b['effect'] !== '' && REEL_EFFECTS[$b['effect']][0] === REEL_EFFECTS[$b['effect2']][0] && in_array(REEL_EFFECTS[$b['effect']][0], ['plate', 'full'], true)) {
+            $warnings[] = "Beat $n: {$b['effect']} and {$b['effect2']} both sit " . (REEL_EFFECTS[$b['effect']][0] === 'full' ? 'full screen' : 'under your face') . ', so they may cover each other.';
+        }
+        if ($b['cam'] !== '' && reel_camera_window($b, is_array($shots) ? $shots : [0], $dur) === null) {
+            $warnings[] = "Beat $n: the camera move is skipped: the beat is too short, or the shot changes too soon after it starts.";
+        }
+    }
 
     $vfx = [];
     foreach (array_slice(is_array($doc['vfx'] ?? null) ? $doc['vfx'] : [], 0, 6) as $i => $v) {
@@ -820,6 +860,12 @@ function reel_beats_validate(string $slug, mixed $doc): array
         }
         $vfx[] = $row;
     }
+    foreach ($beats as $i => $b) {
+        $win = $b['cam'] !== '' ? reel_camera_window($b, is_array($shots) ? $shots : [0], $dur) : null;
+        if ($win !== null && array_filter($vfx, static fn($v) => $v['a'] < $win[1] && $v['b'] > $win[0])) {
+            $warnings[] = 'Beat ' . ($i + 1) . ': the camera move is skipped because a video effect runs at the same time.';
+        }
+    }
     if ($errors) {
         throw new ApiError(count($errors) === 1 ? $errors[0] : 'Some beats need fixing.', 422, ['errors' => array_slice($errors, 0, 12)]);
     }
@@ -834,6 +880,53 @@ function reel_beats_validate(string $slug, mixed $doc): array
         'vfx'      => $vfx,
         '_warnings' => $warnings,
     ];
+}
+
+/**
+ * When a beat's camera move runs: [start, end] or null when it can't. It starts at the beat (or at the first camera
+ * cut inside it when the beat starts just before one), stops 0.55 s before the next cut (a zoom that ends near a cut
+ * renders as blurred frames) and needs 0.8 s at least. Keep in step with camRow() in lib/reels-bridge.js.
+ */
+function reel_camera_window(array $b, array $shots, float $dur): ?array
+{
+    $a = (float) $b['a'];
+    $e = $dur > 0 ? min((float) $b['b'], $dur) : (float) $b['b'];
+    $cuts = array_values(array_filter(array_map('floatval', array_filter($shots, 'is_numeric')), static fn($c) => $c > 0));
+    sort($cuts);
+    $starts = [$a];
+    foreach ($cuts as $c) {
+        if ($c > $a + 0.05 && $c < $e - 0.8) {
+            $starts[] = $c;
+        }
+    }
+    foreach ($starts as $s) {
+        $end = $e;
+        foreach ($cuts as $c) {
+            if ($c > $s + 0.05 && $c < $end + 0.5) {
+                $end = min($end, $c - 0.55);
+                break;
+            }
+        }
+        if ($end - $s >= 0.8) {
+            return [round($s, 3), round($end, 3)];
+        }
+    }
+    return null;
+}
+
+/** Sign off the beat sheet as it is saved now (version = sha1 of beats.json). */
+function reel_sheet_approve(string $slug, string $version): array
+{
+    reel_dir($slug, true);
+    return with_lock("reel-$slug", static function () use ($slug, $version) {
+        $now = reel_beats_load($slug);
+        if ($now['version'] === null || !hash_equals($now['version'], $version)) {
+            throw new ApiError('Save your changes first, then approve the beat sheet.', 409);
+        }
+        $meta = reel_meta($slug);
+        $meta['sheet'] = ['version' => $version, 'at' => gmdate('c')];
+        return reel_meta_save($slug, $meta);
+    });
 }
 
 /** Turn the engine's automatic plan (studiio-auto.json from tools/reels_auto.py) into beats.json. */
@@ -1053,6 +1146,7 @@ function reel_payload(string $slug): array
         'catalog' => reel_catalog(),
         'groups'  => REEL_GROUPS,
         'vfx'     => array_map(static fn($k, $v) => ['kind' => $k, 'label' => $v[0], 'opts' => $v[1]], array_keys(REEL_VFX), REEL_VFX),
+        'sheet'   => ['cam' => REEL_CAMERA, 'tr' => REEL_TRANSITIONS, 'snd' => REEL_SOUNDS],
         'statuses' => REEL_STATUSES,
     ];
 }
@@ -1109,16 +1203,22 @@ function reel_chat_prompt(): string
     }
     $vfx = implode(', ', array_map(static fn($k, $v) => "$k (" . strtolower($v[0]) . ($v[1] ? ', ' . implode(', ', $v[1]) : '') . ')', array_keys(REEL_VFX), REEL_VFX));
     $effects = implode("\n", $lines);
+    $choice = static fn(array $c): string => implode(', ', array_map(static fn($k, $v) => '"' . $k . '" ' . strtolower($v), array_keys($c), $c));
+    $cam = $choice(REEL_CAMERA);
+    $tr = $choice(REEL_TRANSITIONS);
+    $snd = $choice(REEL_SOUNDS);
     return <<<TXT
 You are the editor of one vertical Reel inside the STUDIIO.CO admin. The person writing to you is the agency owner; the reel may be for one of their clients.
 You work only on beats.json in the current folder. Never edit any other file (overlay.html, the transcript and the video are made by the engine).
 
 beats.json:
-{"version":1, "cta":{"word":"GUIDE","gift":"FREE GUIDE"}, "beats":[{"a":0.0,"b":2.8,"text":"what is said","big":"HUGE WORD","accent":false,"eyebrow":"small line above","sub":"","behind":true,"effect":"title","fields":{"say":"","items":[],"number":"","photos":[]}}], "vfx":[{"a":15.0,"b":17.5,"kind":"bg","color":"#F2632A"}]}
+{"version":1, "cta":{"word":"GUIDE","gift":"FREE GUIDE"}, "beats":[{"a":0.0,"b":2.8,"text":"what is said","big":"HUGE WORD","accent":false,"eyebrow":"small line above","sub":"","behind":true,"effect":"title","fields":{"say":"","items":[],"number":"","photos":[]},"effect2":"","fields2":{"say":"","items":[],"number":"","photos":[]},"cam":"","tr":"","snd":""}], "vfx":[{"a":15.0,"b":17.5,"kind":"bg","color":"#F2632A"}]}
 - One beat per spoken phrase. Keep a, b and text as they are (they come from the transcript); you may change everything else.
 - big: one huge word shown above or behind the head (UPPERCASE, empty for none). accent: draws it in the accent colour, at most 3 accent words per reel. behind: puts it behind the head.
 - effect: one per beat from the list below ("" for none). The last beat is usually "cta" (the code word ending; set cta.word and cta.gift, or leave word empty for "follow for more").
 - fields: content for the effect. Empty fields fall back to the words of the phrase. items is a list of short strings. photos are file names in the photos/ folder of this reel (list them with Glob photos/*); never use photos that aren't there, and pick a different effect when an effect needs photos the reel doesn't have.
+- effect2 and fields2: an optional second effect on the same beat (never cta). Pair one effect behind the person or full screen with one under the face or typography; never two under the face.
+- The beat sheet, per beat: cam is the camera move ($cam); use it on about one beat in three, never on two beats in a row. tr is the transition into the beat ($tr); blur suits a change of framing or topic, flash a punchline, dark the start of a new section. snd is the beat's sound ($snd); "" keeps the automatic sounds.
 - vfx: video effects that change the picture itself: $vfx. 1.5 to 4 seconds each, start and end on beat boundaries, at most 3, never two at the same time.
 
 Style rules (Reels Montage PRO): pick each effect by the meaning of the phrase; never the same effect twice in a row; at least one effect behind the person and one typography effect per reel; lists → checklist or toggleList, numbers → statCard or numPair, time → stopwatch, questions → askBar, comparisons → duoCircles, messages → notifyStack, short punchlines → typography, examples or listings → photoFan or sideCard, a product → propIn, a post or result on a phone → phoneWhip, skills or services said one by one → chipGrid, an account or followers → profileCard, "comment WORD" → commentBar. Keep text short. Fix words the transcript misheard when you write them into big, say or items.

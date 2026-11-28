@@ -1023,6 +1023,74 @@ function askText({ title, intro = '', items = [], label = 'Reason', placeholder 
   });
 }
 
+/**
+ * Studiio's signature for agreements (lib/crm-sign.php): drawn once, stored privately on the server.
+ * Agreements made afterwards arrive signed on Studiio's side; the client signs theirs in the portal.
+ * The drawing goes up as pen strokes in a 1000 × 400 box, like the client's (client/sign.js).
+ */
+function ownerSigPanel(current, onSaved) {
+  const { el: p, close } = openPanel(html`
+    <div class="drawer-head"><h2>Your signature</h2><button class="icon-btn" type="button" data-close aria-label="Close">✕</button></div>
+    <p class="muted" style="margin:0">Draw it once. Every agreement you make from now on arrives signed on Studiio’s side, and your client signs theirs in the portal. It is kept privately on the server, never in the website’s code.</p>
+    <form class="crm-form" data-owner-form>
+      <label class="field">Name under the signature<input name="name" type="text" maxlength="80" value="${current?.name || ''}" required autocomplete="name"></label>
+      <div class="field"><span>Signature <span class="hint">with your finger, a pen or the mouse</span></span>
+        <div class="sig-pad"><canvas data-owner-pad aria-label="Draw your signature here"></canvas><button class="btn btn-sm sig-pad-undo" type="button" data-owner-undo hidden>Undo</button></div></div>
+      ${current ? html`<p class="muted small" style="margin:0">Saved ${fmtDate(current.saved_at)}. Agreements already made keep the signature they were made with.</p>` : ''}
+      <div class="drawer-foot">${current ? html`<button class="btn" type="button" data-owner-clear>Remove</button>` : ''}<button class="btn" type="button" data-close>Cancel</button><button class="btn btn-primary" type="submit">Save signature</button></div>
+    </form>`);
+  const canvas = $('[data-owner-pad]', p);
+  const undo = $('[data-owner-undo]', p);
+  const ctx = canvas.getContext('2d');
+  const W = 1000, H = 400;
+  const strokes = [];
+  let cur = null;
+  const draw = () => {
+    const kx = canvas.width / W, ky = canvas.height / H;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    Object.assign(ctx, { lineCap: 'round', lineJoin: 'round', strokeStyle: '#111', lineWidth: 9 * kx });
+    strokes.forEach((s) => {
+      const n = s.length / 2;
+      ctx.beginPath();
+      ctx.moveTo(s[0] * kx, s[1] * ky);
+      if (n === 1) ctx.lineTo(s[0] * kx + 0.5, s[1] * ky);
+      for (let i = 1; i < n - 1; i++) ctx.quadraticCurveTo(s[2 * i] * kx, s[2 * i + 1] * ky, (s[2 * i] + s[2 * i + 2]) / 2 * kx, (s[2 * i + 1] + s[2 * i + 3]) / 2 * ky);
+      if (n > 1) ctx.lineTo(s[2 * n - 2] * kx, s[2 * n - 1] * ky);
+      ctx.stroke();
+    });
+    undo.hidden = !strokes.length;
+  };
+  const size = () => { const r = canvas.getBoundingClientRect(), dpr = window.devicePixelRatio || 1; canvas.width = Math.round(r.width * dpr); canvas.height = Math.round(r.height * dpr); draw(); };
+  const at = (e) => { const r = canvas.getBoundingClientRect(); return [Math.round(Math.max(0, Math.min(W, (e.clientX - r.left) / r.width * W))), Math.round(Math.max(0, Math.min(H, (e.clientY - r.top) / r.height * H)))]; };
+  requestAnimationFrame(size);
+  canvas.addEventListener('pointerdown', (e) => { if (strokes.length >= 80) return; e.preventDefault(); canvas.setPointerCapture(e.pointerId); cur = at(e); strokes.push(cur); draw(); });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!cur) return;
+    for (const ev of (e.getCoalescedEvents ? e.getCoalescedEvents() : []).concat(e)) {
+      const [x, y] = at(ev);
+      if (cur.length < 3000 && Math.hypot(x - cur[cur.length - 2], y - cur[cur.length - 1]) >= 3) cur.push(x, y);
+    }
+    draw();
+  });
+  ['pointerup', 'pointercancel', 'lostpointercapture'].forEach((t) => canvas.addEventListener(t, () => { cur = null; }));
+  undo.addEventListener('click', () => { strokes.pop(); draw(); });
+  $('[data-owner-clear]', p)?.addEventListener('click', async () => {
+    if (!confirm('Remove your signature? Agreements made from now on will have an empty place for Studiio.')) return;
+    try { await api('crm-owner-sig', { method: 'POST', body: { clear: 1 } }); onSaved(null); close(); toast('Signature removed.'); } catch (e) { showError(e); }
+  });
+  $('[data-owner-form]', p).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = $('[type=submit]', e.target);
+    btn.disabled = true;
+    try {
+      const r = await api('crm-owner-sig', { method: 'POST', body: { name: formData(e.target).name, strokes } });
+      onSaved(r.owner_sig);
+      close();
+      toast('Signature saved. Agreements you make from now on carry it.');
+    } catch (err) { showError(err); btn.disabled = false; }
+  });
+}
+
 /** The two-minute New client form. prefill can carry a website enquiry (lead_id). */
 async function newClientPanel(prefill = {}) {
   let C;
@@ -1625,11 +1693,16 @@ async function crmClientPage(el, page, id) {
     const has = (k) => docs.some((x) => x.type === k && x.file);
     return html`<section class="card" id="crm-docs"><h2>Documents</h2>
       <div class="make-row">${Object.entries(C.makeTypes).map(([k, v]) => html`<button class="btn btn-sm" type="button" data-make="${k}">${has(k) ? 'Update' : 'Make'} ${v.toLowerCase()}</button>`)}</div>
+      <div class="owner-sig">${d.owner_sig
+        ? html`<span class="owner-sig-ink">${new Html(d.owner_sig.svg)}</span><span class="muted small">Agreements are signed for Studiio by <b>${d.owner_sig.name}</b>; the client signs theirs in the portal.</span>`
+        : html`<span class="muted small">Draw your signature once, and new agreements arrive signed on Studiio’s side.</span>`}
+        <button class="btn btn-sm" type="button" data-owner-sig>${d.owner_sig ? 'Change signature' : 'Draw your signature'}</button></div>
       ${docs.length ? html`<div class="mini-rows">${docs.map((x) => html`<div class="doc-row">
         <div class="doc-main"><b>${C.docTypes[x.type] || x.type}</b>${x.version > 1 ? html` <span class="muted">v${x.version}</span>` : ''}${x.quote_no ? html` <span class="mono muted">${x.quote_no}</span>` : ''}
           <span class="status ${x.status}">${x.status === 'signed' && x.type === 'proposal' ? 'accepted' : x.status === 'viewed' ? 'opened' : x.status}</span>
           <div class="sub">${[x.generated_at ? `made ${fmtDate(x.generated_at)}` : '', x.sent_at ? `sent ${fmtDate(x.sent_at)}` : '', x.viewed_at ? `opened ${fmtDate(x.viewed_at)}` : '',
-            x.completed_at ? `done ${fmtDay(x.completed_at)}` : '', x.signature ? `${x.type === 'proposal' ? 'accepted' : 'signed'} by ${x.signature.name} in the portal` : ''].filter(Boolean).join(' · ')}</div></div>
+            x.completed_at ? `done ${fmtDay(x.completed_at)}` : '', x.signature ? `${x.type === 'proposal' ? 'accepted' : 'signed'} by ${x.signature.name} in the portal${x.signature.kind ? (x.signature.kind === 'drawn' ? ' (drawn signature)' : ' (typed name)') : ''}` : '',
+            x.signature?.ip ? `from ${x.signature.ip}` : ''].filter(Boolean).join(' · ')}</div></div>
         <div class="doc-actions">
           ${x.file ? html`<a class="btn btn-sm" href="${API}?action=crm-doc-pdf&id=${x.id}" target="_blank" rel="noopener">PDF</a>` : ''}
           ${x.link ? html`<a class="btn btn-sm" href="${x.link}&preview=1" target="_blank" rel="noopener">Page</a><button class="btn btn-sm" type="button" data-copy-link="${x.link}">Copy link</button>` : ''}
@@ -1808,6 +1881,7 @@ async function crmClientPage(el, page, id) {
     if (hit('[data-compose-new]')) return composeModal();
     if ((b = hit('[data-send-doc]'))) return composeModal({ template: b.dataset.template, docId: b.dataset.sendDoc });
     if ((b = hit('[data-make]'))) return makeDoc(b.dataset.make);
+    if (hit('[data-owner-sig]')) return ownerSigPanel(d.owner_sig, (s) => { d.owner_sig = s; render(); });
     if (hit('[data-intake-link]')) return call('crm-intake-link', { id: p.id }, 'Link ready. Send it to the client.');
     if (hit('[data-portal-link]')) return call('crm-portal-link', { id: p.id }, 'Portal ready. Send the link to the client.');
     if ((b = hit('[data-start-month]'))) return call('crm-cycle-start', { id: p.id, month: b.dataset.startMonth }, `${monthLabel(b.dataset.startMonth)} started.`);

@@ -3,8 +3,9 @@
  * STUDIIO.CO admin — a small PDF writer for client documents (proposal, quotation, agreement,
  * welcome pack). No libraries, so it runs on this Mac and on Hostinger alike.
  *
- * A4 pages, Helvetica and Helvetica-Bold (built into every PDF reader, nothing embedded),
- * filled rectangles, lines, and the STUDIIO logo drawn from the paths in img/studiio-logo.svg.
+ * A4 pages, Helvetica, Helvetica-Bold and Helvetica-Oblique (built into every PDF reader, nothing
+ * embedded), filled rectangles, lines, pen strokes (signatures), and the STUDIIO logo drawn from
+ * the paths in img/studiio-logo.svg.
  * Text is Windows-1252 (English and other Western European text); anything outside it prints
  * as "?", which is why Arabic documents will need an embedded font later.
  */
@@ -66,6 +67,31 @@ final class Pdf
         }
         $this->op(sprintf('BT /%s %.2F Tf %s rg %.2F Tc %.2F %.2F Td (%s) Tj ET',
             $bold ? 'F2' : 'F1', $size, self::rgb($color), $tracking, $x, $y, self::escape($bytes)));
+    }
+
+    /** Slanted text (Helvetica-Oblique, same widths as Helvetica): a typed signature. */
+    public function oblique(float $x, float $y, string $utf8, float $size, array $color): void
+    {
+        $bytes = self::encode($utf8);
+        if ($bytes !== "") {
+            $this->op(sprintf("BT /F3 %.2F Tf %s rg %.2F %.2F Td (%s) Tj ET", $size, self::rgb($color), $x, $y, self::escape($bytes)));
+        }
+    }
+
+    /** A pen stroke: straight lines through the points, with round ends and joins. */
+    public function polyline(array $pts, float $width, array $color): void
+    {
+        if (!$pts) {
+            return;
+        }
+        if (count($pts) === 1) { // a dot
+            $pts[] = [$pts[0][0] + 0.1, $pts[0][1]];
+        }
+        $op = sprintf("q %s RG %.2F w 1 J 1 j %.2F %.2F m", self::rgb($color), $width, $pts[0][0], $pts[0][1]);
+        foreach (array_slice($pts, 1) as [$x, $y]) {
+            $op .= sprintf(" %.2F %.2F l", $x, $y);
+        }
+        $this->op($op . " S Q");
     }
 
     /** Right-aligned text ending at $right. */
@@ -265,6 +291,8 @@ final class Pdf
         $objs[$info] = '<< /Producer (STUDIIO admin) /Title (' . self::escape(self::encode($title)) . ') /CreationDate (D:' . gmdate('YmdHis') . 'Z) >>';
         $kids = [];
         $n = 6;
+        $f3 = 6 + 2 * count($this->pages); // Helvetica-Oblique, after the pages
+        $objs[$f3] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>";
         foreach ($this->pages as $content) {
             $stream = $content;
             $filter = '';
@@ -273,7 +301,7 @@ final class Pdf
                 $filter = ' /Filter /FlateDecode';
             }
             $objs[$n] = '<< /Length ' . strlen($stream) . $filter . " >>\nstream\n" . $stream . "\nendstream";
-            $objs[$n + 1] = sprintf('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2F %.2F] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents %d 0 R >>', self::W, self::H, $n);
+            $objs[$n + 1] = sprintf('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2F %.2F] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 %d 0 R >> >> /Contents %d 0 R >>', self::W, self::H, $f3, $n);
             $kids[] = ($n + 1) . ' 0 R';
             $n += 2;
         }

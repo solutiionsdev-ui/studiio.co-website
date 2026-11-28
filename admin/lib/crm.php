@@ -1189,6 +1189,7 @@ function crm_client_payload(string $id): array
         'cycles' => $mine('cycles'), 'media' => $mine('media'), 'uploads' => $mine('uploads'), 'storage' => crm_storage($db),
         'downloads' => array_combine(array_column($projects, 'id'), array_map(static fn($p) => crm_portal_downloads($db, $p), $projects)),
         'settings' => crm_public_settings(),
+        'owner_sig' => crm_owner_sig_view(),
     ];
 }
 
@@ -1268,3 +1269,4 @@ require_once __DIR__ . '/crm-pay.php';
 require_once __DIR__ . '/crm-portal.php';
 require_once __DIR__ . '/crm-auto.php';
 require_once __DIR__ . '/crm-cycles.php';
+require_once __DIR__ . '/crm-sign.php';

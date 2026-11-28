@@ -51,12 +51,4 @@ Either side can end this agreement in writing{{#retainer}}, with the notice abov
 ## {{#retainer}}11{{/retainer}}{{^retainer}}10{{/retainer}}. Signatures
 How we sign: {{signing_lower}}.
 
-**For {{business_name}}**
-Name: ______________________
-Signature: __________________
-Date: ______________________
-
-**For Studiio**
-Name: {{contact_person}}
-Signature: __________________
-Date: ______________________
+[signatures]

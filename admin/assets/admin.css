@@ -544,6 +544,14 @@ input.item-note { min-height: 32px; padding: 5px 10px; font-size: 13px; }
 .lead-quote { margin: 6px 0; white-space: pre-wrap; font-size: 14px; }
 
 .make-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.owner-sig { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line, #e6e6e6); }
+.owner-sig-ink svg { display: block; height: 38px; width: auto; color: #111; }
+.owner-sig > .muted { flex: 1 1 240px; }
+.owner-sig .btn { margin-left: auto; }
+.sig-pad { position: relative; aspect-ratio: 5 / 2; border-radius: 14px; background: #f5f5f5; }
+.sig-pad::before { content: ""; position: absolute; left: 24px; right: 24px; bottom: 30%; border-bottom: 1px dashed #d6d6d6; pointer-events: none; }
+.sig-pad canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 14px; touch-action: none; cursor: crosshair; }
+.sig-pad-undo { position: absolute; top: 8px; right: 8px; }
 .doc-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14px; }
 .doc-main .status { margin-left: 6px; }
 .doc-main .sub { color: var(--muted); font-size: 12.5px; margin-top: 2px; }

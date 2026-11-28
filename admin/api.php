@@ -245,6 +245,9 @@ switch ("$method $action") {
         echo crm_payments_csv();
         exit;
 
+    case 'POST crm-owner-sig': // Studiio's signature on agreements (lib/crm-sign.php)
+        respond(['owner_sig' => crm_owner_sig_save($in, $user)]);
+
     case 'POST crm-pay-details':
         crm_pay_details_save($in['text'] ?? '');
         respond(crm_payments_view());

@@ -63,7 +63,7 @@
     "delivery_link_days": 30,
     "checkin_days_after_delivery": 60,
     "budget_ranges": [],
-    "signing": "Typed name and date inside the client portal, with a PDF copy emailed to both sides",
+    "signing": "Signature drawn by hand (or the name typed) and date inside the client portal, with a PDF copy emailed to both sides",
     "payment_methods": [
       "Cash",
       "Bank transfer",

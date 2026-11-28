@@ -4,7 +4,7 @@
  *
  * One private link per project (a document of type "portal", client/?t=…) opens the client's
  * page: where the project is, coming dates, the checklist (they upload files or tick items),
- * their documents (accept the proposal, sign the agreement by typing their name), and the files
+ * their documents (accept the proposal, sign the agreement: lib/crm-sign.php), and the files
  * to review in rounds (watch, send one feedback message, or approve).
  *
  * Files live in the private data folder on the server (crm/media/<project>/ for deliverables,
@@ -500,8 +500,14 @@ function crm_portal_approve(string $pid, int $round, string $name): string
     });
 }
 
-/** Accept the proposal or sign the agreement by typed name: stamps the PDF and completes that stage step. */
-function crm_doc_sign(string $docId, string $name, bool $agree): string
+/**
+ * Accept the proposal or sign the agreement in the client portal. $kind: "drawn" (pen strokes from
+ * client/sign.js, in $sig) or "typed" (the typed name is the signature; also what the form sends
+ * when the browser runs no scripts). Puts the signature in the document's signature block with the
+ * evidence (time, network address, browser, SHA-256 of the copy sent), remakes the PDF and
+ * completes that stage step.
+ */
+function crm_doc_sign(string $docId, string $name, bool $agree, string $kind = 'typed', string $sig = ''): string
 {
     $name = crm_text($name, 120);
     if (mb_strlen($name) < 2) {
@@ -510,39 +516,51 @@ function crm_doc_sign(string $docId, string $name, bool $agree): string
     if (!$agree) {
         throw new ApiError(crm_portal_label('errors.agree'));
     }
-    return crm_tx(static function (array &$db) use ($docId, $name): string {
+    $kind = $kind === 'drawn' ? 'drawn' : 'typed';
+    $strokes = $kind === 'drawn' ? crm_sig_parse($sig, crm_portal_label('errors.signature')) : [];
+    $ip = (string) ($_SERVER['REMOTE_ADDR'] ?? '');
+    $ua = mb_substr((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 0, 240);
+    return crm_tx(static function (array &$db) use ($docId, $name, $kind, $strokes, $ip, $ua): string {
         $k = crm_index($db['documents'], $docId);
         $d = $k === null ? null : $db['documents'][$k];
         if (!$d || !in_array($d['type'], ['proposal', 'agreement'], true) || ($d['file'] ?? '') === '' || in_array($d['status'], ['signed', 'completed'], true)) {
             throw new ApiError(crm_portal_label('errors.failed'), 409);
         }
         $L = crm_tpl_json('labels')['sign'] ?? [];
+        $isAgreement = $d['type'] === 'agreement';
         $date = crm_today();
-        $line = crm_tpl_vars((string) ($L[$d['type'] === 'agreement' ? 'signed' : 'accepted'] ?? 'Signed by {{name}} on {{date}}.'), ['name' => $name, 'date' => crm_long_date($date)]);
+        $at = gmdate('c');
         $snapFile = data_path(preg_replace('/\.pdf$/', '.json', $d['file']));
         $snap = read_json_file($snapFile);
         if (!is_array($snap)) {
             throw new ApiError(crm_portal_label('errors.failed'), 500);
         }
-        $snap['blocks'][] = ['t' => 'label', 'text' => (string) ($L[$d['type'] === 'agreement' ? 'sign_title' : 'accept_title'] ?? 'Signed')];
-        $snap['blocks'][] = ['t' => 'p', 'runs' => [[$line, true]]];
-        $snap['signature'] = ['name' => $name, 'date' => $date, 'at' => gmdate('c')];
+        $pdfFile = data_path($d['file']);
+        $sha = is_file($pdfFile) ? (string) hash_file('sha256', $pdfFile) : '';
+        $line = crm_tpl_vars((string) ($L[$isAgreement ? 'signed' : 'accepted'] ?? 'Signed by {{name}} on {{date}}.'), [
+            'name' => $name, 'date' => crm_long_date($date), 'time' => gmdate('H:i'), 'how' => crm_sign_label($kind === 'drawn' ? 'how_drawn' : 'how_typed'),
+        ]);
+        $party = ['role' => 'client', 'name' => $name, 'date' => $date, 'kind' => $kind, 'strokes' => $strokes, 'at' => $at,
+            'evidence' => array_values(array_filter([$line, $sha !== '' ? crm_sign_label('fingerprint', ['hash' => $sha]) : '']))];
+        crm_sig_place($snap, $party, crm_sign_label($isAgreement ? 'signed_title' : 'accepted_title'));
+        $snap['signature'] = ['name' => $name, 'date' => $date, 'at' => $at, 'kind' => $kind, 'ip' => $ip, 'ua' => $ua, 'sha256' => $sha];
         write_atomic($snapFile, encode_json($snap));
-        write_atomic(data_path($d['file']), crm_doc_pdf($snap));
+        write_atomic($pdfFile, crm_doc_pdf($snap));
         $db['documents'][$k]['status'] = 'signed';
         $db['documents'][$k]['completed_at'] = $date;
         $db['documents'][$k]['signature'] = $snap['signature'];
         $i = crm_index($db['projects'], $d['project_id']);
         $p = $db['projects'][$i];
         $records = is_array($p['records'] ?? null) ? $p['records'] : [];
-        $what = $d['type'] === 'agreement' ? 'agreement' : 'proposal';
-        $records[$what] = ['date' => $date, 'note' => ($what === 'agreement' ? 'Signed' : 'Accepted') . " in the client portal by $name", 'link' => '', 'by' => 'client', 'at' => gmdate('c')];
+        $what = $isAgreement ? 'agreement' : 'proposal';
+        $how = $kind === 'drawn' ? 'drawn signature' : 'typed name';
+        $records[$what] = ['date' => $date, 'note' => ($isAgreement ? 'Signed' : 'Accepted') . " in the client portal by $name ($how)", 'link' => '', 'by' => 'client', 'at' => $at];
         $p['records'] = $records;
         $p['updated_at'] = gmdate('c');
         $db['projects'][$i] = $p;
-        crm_log($db, $p, 'client', 'record', ($what === 'agreement' ? 'Agreement signed' : 'Proposal accepted') . " by the client in the portal ($name)");
-        $what === 'agreement' ? crm_auto_agreement_ready($db, $p['id']) : crm_auto_proposal_accepted($db, $p['id']);
-        return $what === 'agreement' ? 'signed' : 'accepted';
+        crm_log($db, $p, 'client', 'record', ($isAgreement ? 'Agreement signed' : 'Proposal accepted') . " by the client in the portal ($name, $how)");
+        $isAgreement ? crm_auto_agreement_ready($db, $p['id']) : crm_auto_proposal_accepted($db, $p['id']);
+        return $isAgreement ? 'signed' : 'accepted';
     });
 }
 
@@ -555,22 +573,74 @@ function crm_size(int $bytes): string
     return $bytes >= 1 << 30 ? round($bytes / (1 << 30), 1) . ' GB' : ($bytes >= 1 << 20 ? round($bytes / (1 << 20), 1) . ' MB' : max(1, (int) round($bytes / 1024)) . ' KB');
 }
 
-/** The sign / accept form under a proposal or agreement page (empty when it doesn't apply). */
-function crm_sign_form(array $doc, string $token): string
+/**
+ * The sign sheet under a proposal or agreement page (empty when there is nothing to sign).
+ *
+ * Without scripts it is a plain form: full name, "I agree", Sign & send (the typed name is the
+ * signature). client/sign.js turns it into the sheet from the onboarding design: a bar ("Awaiting
+ * your signature · Add signature") opens a summary, then "Your signature" with a pad to draw on or
+ * the typed name, and Sign & send writes "Signed" before the form is sent. All wording comes from
+ * labels.json → sign; the summary rows were frozen into the document when it was made.
+ * $preview: the admin's preview, where the form posts with preview=1 and the server refuses it.
+ * $error: what went wrong with the last try (the script opens the sheet on it).
+ */
+function crm_sign_form(array $doc, string $token, array $snap, string $name = '', bool $preview = false, string $error = ''): string
 {
-    if (!in_array($doc['type'], ['proposal', 'agreement'], true) || ($doc['file'] ?? '') === '') {
+    if (!in_array($doc['type'], ['proposal', 'agreement'], true) || ($doc['file'] ?? '') === '' || in_array($doc['status'], ['signed', 'completed'], true)) {
         return '';
     }
-    $L = crm_tpl_json('labels')['sign'] ?? [];
     $isAgreement = $doc['type'] === 'agreement';
-    if (in_array($doc['status'], ['signed', 'completed'], true)) {
-        return '';
+    $T = static fn(string $k, array $v = []): string => crm_h(crm_sign_label($k, $v));
+    $studiio = null;
+    foreach ($snap['blocks'] as $b) {
+        foreach ($b['t'] === 'sig' ? $b['parties'] : [] as $p) {
+            if ($p['role'] === 'studiio' && crm_sig_signed($p)) {
+                $studiio = $p;
+            }
+        }
     }
-    return '<section class="sign"><h2>' . crm_h((string) ($L[$isAgreement ? 'sign_title' : 'accept_title'] ?? '')) . '</h2>'
-        . '<form method="post" action="?t=' . crm_h($token) . '"><input type="hidden" name="action" value="sign">'
-        . '<label class="q"><span class="ql">' . crm_h((string) ($L['name'] ?? 'Your full name')) . '</span><input type="text" name="name" required maxlength="120" autocomplete="name"></label>'
-        . '<label class="opt"><input type="checkbox" name="agree" value="1" required><span>' . crm_h((string) ($L[$isAgreement ? 'agree_sign' : 'agree_accept'] ?? '')) . '</span></label>'
-        . '<button class="btn" type="submit">' . crm_h((string) ($L[$isAgreement ? 'sign_button' : 'accept_button'] ?? 'Sign')) . '</button></form></section>';
+    $rows = (array) ($snap['summary'] ?? []);
+    if ($studiio) {
+        $rows[] = [crm_sign_label('row_studiio'), crm_long_date($studiio['date'])];
+    }
+    $warn = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 20.5h20z" fill="currentColor"/><path d="M12 10v4.6M12 17.4v.1" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/></svg>';
+    $eye = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-6.5 10-6.5S22 12 22 12s-3.6 6.5-10 6.5S2 12 2 12z" fill="currentColor"/><circle cx="12" cy="12" r="3.2" fill="#fff"/></svg>';
+    $undo = '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7 4.5 11.5 9 16M5 11.5h9.5a5 5 0 0 1 0 10H12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    $note = $isAgreement ? ($studiio ? $T('sheet_note_agreement') : $T('sheet_note_agreement_unsigned')) : $T('sheet_note_proposal');
+    return '<section class="sign" id="sign" data-sign>'
+        . '<div class="sign-bar" data-sign-bar hidden><span class="sign-wait">' . $warn . $T('awaiting') . '</span>'
+        . '<button type="button" class="btn" data-sheet-open>' . $T('add_signature') . '</button></div>'
+        . '<div class="sheet-back" data-sheet-back hidden></div>'
+        . ($preview ? '<p class="notice sign-preview">' . $T('preview_only') . '</p>' : '')
+        . '<form method="post" action="?t=' . crm_h($token) . ($preview ? '&amp;preview=1' : '') . '" class="sign-form" data-sign-form>'
+        . '<input type="hidden" name="action" value="sign"><input type="hidden" name="kind" value="typed" data-sig-kind><input type="hidden" name="sig" value="" data-sig-data>'
+        . '<div class="sheet" data-sheet role="dialog" aria-modal="true" aria-labelledby="sheet-sign-title">'
+        . '<button type="button" class="sheet-pill" data-sheet-close data-js-only hidden>' . $eye . $T('preview') . '</button>'
+        . '<div class="sheet-track" data-track>'
+        // 1. the summary (scripts only)
+        . '<div class="sheet-page sheet-intro" data-page="1" hidden>'
+        . '<p class="sheet-status">' . $warn . $T('awaiting') . '</p>'
+        . '<h2 class="sheet-title">' . crm_h(crm_doc_title($doc['type'])) . '</h2>'
+        . '<p class="sheet-note">' . $note . '</p>'
+        . ($rows ? '<dl class="sheet-rows">' . implode('', array_map(static fn($r) => '<div><dt>' . crm_h((string) $r[0]) . '</dt><dd>' . crm_h((string) $r[1]) . '</dd></div>', $rows)) . '</dl>' : '')
+        . '<div class="sheet-btns"><button type="button" class="btn ghost" data-sheet-close>' . $T('close') . '</button>'
+        . '<button type="button" class="btn" data-sheet-next>' . $T('add_signature') . '</button></div></div>'
+        // 2. the signature (the plain form without scripts)
+        . '<div class="sheet-page sheet-sign" data-page="2">'
+        . '<h2 class="sheet-title" id="sheet-sign-title" data-js-text="' . $T('your_signature') . '">' . $T($isAgreement ? 'sign_title' : 'accept_title') . '</h2>'
+        . ($error !== '' ? '<p class="error sheet-error" role="alert" data-sign-error>' . crm_h($error) . '</p>' : '')
+        . '<p class="sheet-note" data-js-only hidden>' . $T('draw_or_type') . '</p>'
+        . '<div class="seg" role="tablist" data-js-only hidden><button type="button" role="tab" aria-selected="true" data-tab="drawn">' . $T('draw_tab') . '</button>'
+        . '<button type="button" role="tab" aria-selected="false" data-tab="typed">' . $T('type_tab') . '</button></div>'
+        . '<div class="pad" data-pad data-js-only hidden><canvas data-canvas aria-label="' . $T('sign_here') . '"></canvas>'
+        . '<p class="pad-hint" data-pad-hint>' . $T('sign_here') . '</p><p class="pad-typed" data-pad-typed hidden></p>'
+        . '<button type="button" class="undo" data-undo hidden>' . $undo . $T('undo') . '</button></div>'
+        . '<label class="q sheet-name"><span class="ql">' . $T('name') . '</span><input type="text" name="name" required maxlength="120" autocomplete="name" value="' . crm_h($name) . '" data-sig-name></label>'
+        . '<label class="opt sheet-agree"><input type="checkbox" name="agree" value="1" required data-sig-agree><span>' . $T($isAgreement ? 'agree_sign' : 'agree_accept') . '</span></label>'
+        . '<div class="sheet-btns"><button type="button" class="btn ghost" data-sheet-close data-js-only hidden>' . $T('close') . '</button>'
+        . '<button class="btn send" type="submit" data-sheet-send><span class="send-label">' . $T($isAgreement ? 'sign_send' : 'accept_send') . '</span>'
+        . '<span class="send-done" aria-hidden="true">' . $T($isAgreement ? 'signed_word' : 'accepted_word') . '</span></button></div>'
+        . '</div></div></div></form></section>';
 }
 
 /** The portal page. $notice: a message to show at the top (after an action, or an error). */

@@ -139,7 +139,7 @@ function crm_runs(string $text): array
     return $runs;
 }
 
-/** Blocks: h1, h2, h3 and p (runs), ul and ol (items of runs), page. */
+/** Blocks: h1, h2, h3 and p (runs), ul and ol (items of runs), page, and sig (the [signatures] line). */
 function crm_md_blocks(string $md): array
 {
     $blocks = [];
@@ -162,10 +162,10 @@ function crm_md_blocks(string $md): array
         if ($t === '') {
             $flushPara();
             $flushList();
-        } elseif ($t === '[page]') {
+        } elseif ($t === '[page]' || $t === '[signatures]') {
             $flushPara();
             $flushList();
-            $blocks[] = ['t' => 'page'];
+            $blocks[] = ['t' => $t === '[page]' ? 'page' : 'sig'];
         } elseif (preg_match('/^(#{1,3})\s+(.+)$/', $t, $m)) {
             $flushPara();
             $flushList();
@@ -388,6 +388,18 @@ function crm_doc_snapshot(array $db, array $p, array $c, string $type, array $in
         $snap['meta'][] = [crm_label('project'), $vars['track_label']];
     }
     $snap['blocks'] = crm_md_blocks(crm_tpl_md($type, $vars));
+    foreach ($snap['blocks'] as $k => $b) { // [signatures]: Studiio's place (agreements, signed by the owner) and the client's
+        if ($b['t'] === 'sig') {
+            $snap['blocks'][$k] = crm_sig_block($vars, $type === 'agreement');
+        }
+    }
+    if ($type === 'proposal' || $type === 'agreement') { // what the sign sheet sums up, frozen with the document
+        $snap['summary'] = array_values(array_filter([
+            $vars['project_title'] !== '' ? [crm_sign_label('row_project'), $vars['project_title']] : null,
+            $vars['price'] !== '' ? [crm_sign_label('row_price'), $vars['price'] . ($p['track'] === 'retainer' ? ' ' . crm_label('per_month') : '')] : null,
+            $vars['start_date'] !== '' ? [crm_sign_label('row_start'), $vars['start_date']] : null,
+        ]));
+    }
     return $snap;
 }
 
@@ -732,6 +744,9 @@ function crm_doc_pdf(array $snap): string
                 }
                 $y -= 5;
                 break;
+            case 'sig':
+                crm_sig_pdf_block($pdf, $b, $L, $width, $y, $ensure);
+                break;
             case 'quote':
                 [$lDesc, $lAmount, $lTotal] = $b['labels'];
                 $ensure(120);
@@ -817,7 +832,8 @@ function crm_runs_html(array $runs): string
     return $out;
 }
 
-function crm_blocks_html(array $blocks): string
+/** Blocks → HTML. $fresh: the client has just signed (their signature draws itself in). */
+function crm_blocks_html(array $blocks, bool $fresh = false): string
 {
     $out = '';
     foreach ($blocks as $b) {
@@ -833,6 +849,9 @@ function crm_blocks_html(array $blocks): string
             case 'ul':
             case 'ol':
                 $out .= "<{$b['t']}>" . implode('', array_map(static fn($r) => '<li>' . crm_runs_html($r) . '</li>', $b['items'])) . "</{$b['t']}>\n";
+                break;
+            case 'sig':
+                $out .= crm_sig_html($b, $fresh);
                 break;
             case 'label':
                 $out .= '<p class="label">' . crm_h($b['text']) . "</p>\n";
@@ -851,22 +870,28 @@ function crm_blocks_html(array $blocks): string
     return $out;
 }
 
-/** A full client-facing page: black band with the logo, then $body. */
-function crm_page(string $title, string $bandTitle, string $body, array $contact): string
+/**
+ * A full client-facing page: black band with the logo, then $body. $sign: the page has the sign sheet,
+ * so it loads client/sign.js (the only script on client pages). $hand: it may show a signature, so it
+ * loads the handwriting font (typed signatures, "Signed").
+ */
+function crm_page(string $title, string $bandTitle, string $body, array $contact, bool $sign = false, bool $hand = false): string
 {
     $css = '/client/client.css?v=' . (@filemtime(REPO_DIR . '/client/client.css') ?: 1);
+    $js = '/client/sign.js?v=' . (@filemtime(REPO_DIR . '/client/sign.js') ?: 1);
     return '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">'
         . '<meta name="robots" content="noindex, nofollow"><title>' . crm_h($title) . '</title>'
         . '<link rel="icon" href="/favicon.svg" type="image/svg+xml">'
-        . '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&display=swap">'
-        . '<link rel="stylesheet" href="' . crm_h($css) . '"></head><body>'
+        . '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700' . ($sign || $hand ? '&family=Caveat:wght@500' : '') . '&display=swap">'
+        . '<link rel="stylesheet" href="' . crm_h($css) . '">' . ($sign ? '<script src="' . crm_h($js) . '" defer></script>' : '') . '</head><body>'
         . '<header class="band"><div class="wrap">' . crm_logo_svg() . '<span class="band-title">' . crm_h(mb_strtoupper($bandTitle)) . '</span></div></header>'
         . '<main class="wrap">' . $body . '</main>'
         . '<footer class="wrap foot">' . crm_logo_svg('logo small') . '<span>' . crm_h(implode('  ·  ', $contact)) . '</span></footer>'
         . '</body></html>';
 }
 
-function crm_doc_html(array $snap, string $pdfUrl, string $after = '', string $notice = ''): string
+/** A document page. $after: the sign sheet (empty when there is nothing to sign). $fresh: just signed. */
+function crm_doc_html(array $snap, string $pdfUrl, string $after = '', string $notice = '', bool $fresh = false): string
 {
     $meta = '';
     foreach ($snap['meta'] as [$label, $value]) {
@@ -875,10 +900,10 @@ function crm_doc_html(array $snap, string $pdfUrl, string $after = '', string $n
     $body = '<div class="doc-head"><div><p class="label">' . crm_h($snap['labels']['prepared_for']) . '</p><p class="who">' . crm_h($snap['prepared_for']) . '</p></div>'
         . '<dl class="meta">' . $meta . '</dl></div>'
         . ($notice !== '' ? '<p class="notice" role="status">' . crm_h($notice) . '</p>' : '')
-        . '<article class="doc doc-' . crm_h($snap['type']) . '">' . crm_blocks_html($snap['blocks']) . '</article>'
+        . '<article class="doc doc-' . crm_h($snap['type']) . '">' . crm_blocks_html($snap['blocks'], $fresh) . '</article>'
         . $after
         . '<p class="actions"><a class="btn" href="' . crm_h($pdfUrl) . '">' . crm_h($snap['labels']['download']) . '</a></p>';
-    return crm_page($snap['title'] . ' · ' . $snap['prepared_for'], $snap['title'], $body, $snap['contact']);
+    return crm_page($snap['title'] . ' · ' . $snap['prepared_for'], $snap['title'], $body, $snap['contact'], $after !== '', in_array($snap['type'], ['proposal', 'agreement'], true));
 }
 
 /** Find the document behind a client link. Returns [$db, $doc, $project, $client] or null. */
@@ -1271,7 +1296,8 @@ function crm_template_errors(): array
                 $errors[] = "portal.stages.$stage (what the client sees for that stage) is missing.";
             }
         }
-        foreach (['sign_title', 'accept_title', 'agree_sign', 'agree_accept', 'signed', 'accepted', 'thanks_signed', 'thanks_accepted'] as $key) {
+        foreach (['sign_title', 'accept_title', 'agree_sign', 'agree_accept', 'signed', 'accepted', 'thanks_signed', 'thanks_accepted', 'awaiting', 'add_signature',
+            'your_signature', 'draw_tab', 'type_tab', 'sign_send', 'accept_send', 'signed_word', 'accepted_word', 'for_client', 'preview_only'] as $key) {
             if (!is_string($labels['sign'][$key] ?? null)) {
                 $errors[] = "sign.$key (signing wording) is missing.";
             }

@@ -35,7 +35,7 @@ Arabic later: add `templates/ar/` with the same files.
 - `{{#name}}…{{/name}}` keeps the part only when the value is set; `{{^name}}…{{/name}}` only when it is not.
 - `{{#retainer}}`, `{{#production}}` and `{{#photography}}` keep a part for that track only.
 - `{{> feedback_rules}}` includes another template.
-- In `.md` files: `# Title`, `## Section`, `- bullet`, `1. numbered`, `**bold**`, and `[page]` for a new page.
+- In `.md` files: `# Title`, `## Section`, `- bullet`, `1. numbered`, `**bold**`, `[page]` for a new page, and `[signatures]` for the signature block (in the agreement: Studiio’s side, signed with the signature you draw in the admin, and the client’s, which they draw in the client portal).
 - Lines starting with `%%` are notes for us and never reach the client.
 
 ## Values

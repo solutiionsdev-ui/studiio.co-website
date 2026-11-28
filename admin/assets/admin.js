@@ -1912,6 +1912,13 @@ async function crmClientPage(el, page, id) {
 
 const REEL_STATUS = { editing: 'Editing', review: 'Client review', approved: 'Approved', delivered: 'Delivered' };
 const REEL_JOB = { prepare: 'Preparing the video', auto: 'Splitting into beats', preview: 'Preview frames', render: 'Rendering the video' };
+/** Fill in the beat sheet keys a beats.json written before them doesn't have yet (reels.php adds them on save). */
+function normBeats(doc) {
+  (doc?.beats || []).forEach((b) => {
+    for (const k of ['cam', 'tr', 'snd', 'effect2']) b[k] ??= '';
+    b.fields2 ??= { say: '', items: [], number: '', photos: [] };
+  });
+}
 // Effects that take the place of the big word (keep in step with NOBIG in lib/reels-bridge.js).
 const REEL_NOBIG = new Set(['title', 'bracketWord', 'ghostWord', 'noiseWord', 'focusWord', 'ribbon', 'ctaWord', 'typeLine', 'behindWord', 'walls', 'wordSwarm', 'titleWall', 'split', 'uiWall', 'duoCards', 'collage', 'shutter', 'carouselWide', 'flowNodes', 'phaseCards', 'halfBlur', 'mapRoute', 'spendGrid', 'dotMap', 'globeTags', 'wordCards', 'news', 'teardown', 'phoneWhip', 'sideCard']);
 // Gallery names (bank/gallery.html) that are video effects in the editor.
@@ -2082,6 +2089,7 @@ async function reelEditor(el, page, slug) {
   }
 
   /* ----- the editor ----- */
+  normBeats(d.beats);
   let doc = clone(d.beats);
   let saved = clone(d.beats);
   let version = d.version;
@@ -2101,6 +2109,7 @@ async function reelEditor(el, page, slug) {
       <div class="head-actions">
         <label class="sr-only" for="reel-status">Status</label>
         <select id="reel-status" data-status>${d.statuses.map((s) => html`<option value="${s}" ${s === d.reel.status ? 'selected' : ''}>${REEL_STATUS[s] || s}</option>`)}</select>
+        <button class="btn" type="button" data-sheet-open>Beat sheet</button>
         <button class="btn" type="button" data-details>Details</button>
       </div>
     </div>
@@ -2240,15 +2249,15 @@ async function reelEditor(el, page, slug) {
   };
 
   /* beats list */
-  const effectOptions = (cur) => html`<option value="">No effect</option>
-    ${Object.entries(d.groups).map(([g, label]) => html`<optgroup label="${label}">${d.catalog.filter((c) => c.group === g).map((c) => html`<option value="${c.name}" ${c.name === cur ? 'selected' : ''}>${c.name}${c.good ? ' — ' + (c.good.length > 44 ? c.good.slice(0, 42) + '…' : c.good) : ''}</option>`)}</optgroup>`)}`;
+  const effectOptions = (cur, second = false) => html`<option value="">${second ? 'No second effect' : 'No effect'}</option>
+    ${Object.entries(d.groups).filter(([g]) => !(second && g === 'end')).map(([g, label]) => html`<optgroup label="${label}">${d.catalog.filter((c) => c.group === g).map((c) => html`<option value="${c.name}" ${c.name === cur ? 'selected' : ''}>${c.name}${c.good ? ' — ' + (c.good.length > 44 ? c.good.slice(0, 42) + '…' : c.good) : ''}</option>`)}</optgroup>`)}`;
 
-  const photoPicker = (b, need) => {
-    const chosen = b.fields.photos;
+  const photoPicker = (b, need, second = false) => {
+    const chosen = second ? b.fields2.photos : b.fields.photos;
     return html`<div class="field"><span class="field-label">Photos ${need ? html`<span class="hint">(at least ${need})</span>` : html`<span class="hint">(optional)</span>`}</span>
       ${photos.length ? html`<div class="pick-photos">${photos.map((p) => {
         const n = chosen.indexOf(p) + 1;
-        return html`<button type="button" class="pick-photo${n ? ' on' : ''}" data-photo="${p}" title="${p}"><img src="${proj}photos/${encodeURIComponent(p)}" alt="" loading="lazy">${n ? html`<b>${n}</b>` : ''}</button>`;
+        return html`<button type="button" class="pick-photo${n ? ' on' : ''}" ${second ? 'data-photo2' : 'data-photo'}="${p}" title="${p}"><img src="${proj}photos/${encodeURIComponent(p)}" alt="" loading="lazy">${n ? html`<b>${n}</b>` : ''}</button>`;
       })}</div>` : ''}
       ${chosen.length < need ? html`<p class="note warn small">This effect needs ${plural(need, 'photo')}${photos.length ? ': click them above in the order you want' : ': upload them first'}. Without them it shows nothing.</p>` : ''}
       <label class="btn btn-sm upload-btn">Upload photos…<input type="file" accept="image/jpeg,image/png,image/webp" multiple data-photo-upload></label></div>`;
@@ -2275,19 +2284,96 @@ async function reelEditor(el, page, slug) {
       ${f.n ? html`<label class="field">${f.n}<input type="text" data-f="number" value="${b.fields.number}" maxlength="14"></label>` : ''}
       ${'p' in f ? photoPicker(b, f.p) : ''}
       ${b.effect === 'cta' ? html`<p class="muted small">Uses the code word under Ending, below the beats.</p>` : ''}
+      <div class="beat-sheet-picks">
+        <label class="field">Camera<select data-k="cam">${choiceOptions(d.sheet.cam, b.cam)}</select></label>
+        <label class="field">Into this beat<select data-k="tr">${choiceOptions(d.sheet.tr, b.tr)}</select></label>
+        <label class="field">Sound<select data-k="snd">${choiceOptions(d.sheet.snd, b.snd)}</select></label>
+      </div>
+      <label class="field">Second effect <span class="hint">(optional: shows together with the first one)</span>
+        <select data-k="effect2" class="beat-fx2">${effectOptions(b.effect2, true)}</select></label>
+      ${b.effect2 ? secondFields(b) : ''}
     </div>`;
+  };
+
+  const choiceOptions = (choices, cur) => html`${Object.entries(choices).map(([k, label]) => html`<option value="${k}" ${k === cur ? 'selected' : ''}>${label}</option>`)}`;
+
+  const secondFields = (b) => {
+    const c = cat[b.effect2];
+    const f = c?.fields || {};
+    return html`<div class="beat-second">
+      <p class="beat-hint"><b>${b.effect2}</b>${c?.say ? html` · ${c.say}` : ''}</p>
+      ${f.s ? html`<label class="field">${f.s}<input type="text" data-f2="say" value="${b.fields2.say}" maxlength="140"></label>` : ''}
+      ${f.i ? html`<label class="field">${f.i}<textarea data-f2="items" rows="3">${b.fields2.items.join('\n')}</textarea></label>` : ''}
+      ${f.n ? html`<label class="field">${f.n}<input type="text" data-f2="number" value="${b.fields2.number}" maxlength="14"></label>` : ''}
+      ${'p' in f ? photoPicker(b, f.p, true) : ''}
+    </div>`;
+  };
+
+  /* the beat sheet: every beat in one table, approved before the render (like the HAQQ film sheets) */
+  const label = (kind, v) => d.sheet[kind][v] || v;
+  const lc1 = (s) => s.charAt(0).toLowerCase() + s.slice(1);
+  const sheetState = () => {
+    const s = d.reel.sheet;
+    if (s?.version && s.version === version && !current.dirty) return { ok: true, text: `Approved ${fmtDate(s.at)}` };
+    if (s?.version) return { ok: false, text: `Changed since you approved it ${fmtDate(s.at)}` };
+    return { ok: false, text: 'Not approved yet' };
+  };
+  const fxSummary = (name, fl) => {
+    if (!name) return '';
+    const bits = [fl.say, fl.items.slice(0, 3).join(' · ') + (fl.items.length > 3 ? ' …' : ''), fl.number, fl.photos.length ? plural(fl.photos.length, 'photo') : ''].filter(Boolean);
+    return html`<div><b class="mono">${name}</b>${bits.length ? html`<div class="sub">${bits.join(' · ')}</div>` : ''}</div>`;
+  };
+  const sheetText = () => doc.beats.map((b, i) => [
+    `${i + 1}. ${fmtT(b.a, true)}–${fmtT(b.b, true)}  "${b.text}"`,
+    `   On screen: ${[b.eyebrow, b.big].filter(Boolean).join(' / ') || '—'}${b.behind && b.big ? ' (behind the head)' : ''}`,
+    `   Effect: ${[b.effect, b.effect2].filter(Boolean).join(' + ') || 'none'}`,
+    `   Camera: ${label('cam', b.cam)} · Into it: ${label('tr', b.tr)} · Sound: ${label('snd', b.snd)}`,
+  ].join('\n')).join('\n\n');
+  const openSheet = () => {
+    const draw = (p) => {
+      const st = sheetState();
+      put(p, html`
+        <div class="drawer-head"><h2>Beat sheet <span class="muted small">${d.reel.title} · ${plural(doc.beats.length, 'beat')}</span></h2><button class="icon-btn" type="button" data-close aria-label="Close">✕</button></div>
+        <div class="sheet-status ${st.ok ? 'ok' : ''}"><b>${st.text}.</b> ${current.dirty ? 'Save your changes first, then approve.' : st.ok ? 'Render when you’re ready.' : 'Check every beat, then approve before you render.'}</div>
+        <div class="sheet-scroll"><table class="sheet-table"><thead><tr><th>#</th><th>Time</th><th>Said</th><th>On screen</th><th>Effects</th><th>Camera</th><th>Into it</th><th>Sound</th></tr></thead><tbody>
+          ${doc.beats.map((b, i) => html`<tr data-sheet-beat="${i}">
+            <td class="mono">${i + 1}</td>
+            <td class="mono">${fmtT(b.a, true)}<div class="sub">${(b.b - b.a).toFixed(1)} s</div></td>
+            <td>${b.text || '…'}</td>
+            <td>${b.eyebrow ? html`<div class="sub">${b.eyebrow}</div>` : ''}${b.big ? html`<span class="beat-big${b.accent ? ' accent' : ''}${REEL_NOBIG.has(b.effect) || REEL_NOBIG.has(b.effect2) ? ' off' : ''}">${b.big}</span>${b.behind ? html`<div class="sub">behind the head</div>` : ''}` : html`<span class="sub">—</span>`}</td>
+            <td>${b.effect || b.effect2 ? html`${fxSummary(b.effect, b.fields)}${fxSummary(b.effect2, b.fields2)}` : html`<span class="sub">none</span>`}</td>
+            <td class="${b.cam ? '' : 'sub'}">${label('cam', b.cam)}</td>
+            <td class="${b.tr ? '' : 'sub'}">${label('tr', b.tr)}</td>
+            <td class="${b.snd ? '' : 'sub'}">${label('snd', b.snd)}</td></tr>`)}
+        </tbody></table></div>
+        <div class="drawer-foot"><button class="btn" type="button" data-sheet-copy>Copy as text</button><button class="btn" type="button" data-close>Close</button>
+          <button class="btn btn-primary" type="button" data-sheet-approve ${current.dirty || st.ok ? 'disabled' : ''}>${st.ok ? 'Approved' : 'Approve beat sheet'}</button></div>`);
+    };
+    const { el: p, close } = openPanel('', { modal: true });
+    p.classList.add('modal-wide');
+    draw(p);
+    p.addEventListener('click', async (e) => {
+      const row = e.target.closest('[data-sheet-beat]');
+      if (row) { close(); sel = +row.dataset.sheetBeat; renderBeats(); seek(into(doc.beats[sel])); $(`.beat[data-i="${sel}"]`, beatsEl)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
+      if (e.target.closest('[data-sheet-copy]')) { try { await navigator.clipboard.writeText(sheetText()); toast('Beat sheet copied.'); } catch { showError(new Error('Copying is blocked in this browser.')); } return; }
+      if (e.target.closest('[data-sheet-approve]')) {
+        try { const r = await api('reel-sheet', { method: 'POST', body: { slug, version } }); d.reel = r.reel; toast('Beat sheet approved.'); draw(p); renderActions(); } catch (err) { showError(err); }
+      }
+    });
   };
 
   const renderBeats = () => {
     put(beatsEl, html`${doc.beats.map((b, i) => {
       const needs = cat[b.effect]?.fields?.p || 0;
-      const short = needs && b.fields.photos.length < needs;
+      const needs2 = cat[b.effect2]?.fields?.p || 0;
+      const short = (needs && b.fields.photos.length < needs) || (needs2 && b.fields2.photos.length < needs2);
       return html`<li class="beat${i === sel ? ' open' : ''}${i === playingIdx ? ' playing' : ''}" data-i="${i}">
         <div class="beat-row" data-toggle>
           <button type="button" class="beat-time mono" data-seek-to="${b.a}" title="Play from ${fmtT(b.a, true)}">${fmtT(b.a)}</button>
           <div class="beat-text"><span class="beat-said">${b.text || '…'}</span>
             ${b.big ? html`<span class="beat-big${b.accent ? ' accent' : ''}${REEL_NOBIG.has(b.effect) ? ' off' : ''}">${b.big}</span>` : ''}
-            ${short ? html`<span class="beat-warn">needs photos</span>` : ''}</div>
+            ${short ? html`<span class="beat-warn">needs photos</span>` : ''}
+            ${b.effect2 ? html`<span class="beat-tag">+ ${b.effect2}</span>` : ''}${b.cam ? html`<span class="beat-tag">${label('cam', b.cam)}</span>` : ''}${b.tr ? html`<span class="beat-tag">${label('tr', b.tr)} in</span>` : ''}${b.snd ? html`<span class="beat-tag">${b.snd === 'none' ? 'silent' : label('snd', b.snd).toLowerCase()}</span>` : ''}</div>
           <select class="beat-fx" data-k="effect" aria-label="Effect for beat ${i + 1}">${effectOptions(b.effect)}</select>
         </div>
         ${i === sel ? beatDetail(b) : ''}
@@ -2355,7 +2441,8 @@ async function reelEditor(el, page, slug) {
         <pre class="log small">${rd.log}</pre>
         ${overlapStop ? html`<button class="btn btn-sm" type="button" data-job="render" data-force>Render anyway</button>` : ''}</div>` : ''}
       ${!run && pv?.status === 'failed' ? html`<div class="job-box bad"><b>Preview frames failed.</b><pre class="log small">${pv.log}</pre></div>` : ''}
-      ${!run && rd?.status === 'done' && files.out ? html`<p class="small muted">Rendered ${fmtDate(rd.finished_at)}. Watch it under Final video.</p>` : ''}`);
+      ${!run && rd?.status === 'done' && files.out ? html`<p class="small muted">Rendered ${fmtDate(rd.finished_at)}. Watch it under Final video.</p>` : ''}
+      <p class="small ${sheetState().ok ? 'muted' : 'warn-text'}">Beat sheet: ${lc1(sheetState().text)}. <button type="button" class="link" data-sheet-open>Open it</button></p>`);
   };
 
   const renderSheet = () => {
@@ -2397,6 +2484,7 @@ async function reelEditor(el, page, slug) {
     const r = await api('reel', { params: { slug } });
     if (!page.alive()) return;
     d = r;
+    normBeats(r.beats);
     doc = clone(r.beats);
     saved = clone(r.beats);
     version = r.version;
@@ -2448,6 +2536,15 @@ async function reelEditor(el, page, slug) {
       if (sel === i) seek(into(doc.beats[i]));
       return;
     }
+    const ph2 = t.closest('[data-photo2]');
+    if (ph2) {
+      const list = doc.beats[sel].fields2.photos;
+      const k = list.indexOf(ph2.dataset.photo2);
+      if (k >= 0) list.splice(k, 1); else list.push(ph2.dataset.photo2);
+      touch(true);
+      return;
+    }
+    if (t.closest('[data-sheet-open]')) { openSheet(); return; }
     const ph = t.closest('[data-photo]');
     if (ph) {
       const b = doc.beats[sel];
@@ -2467,6 +2564,7 @@ async function reelEditor(el, page, slug) {
     if (del) { doc.vfx.splice(+del.dataset.vfxDel, 1); renderMore(); touch(); return; }
     const job = t.closest('[data-job]');
     if (job && !job.disabled) {
+      if (job.dataset.job === 'render' && !sheetState().ok && !confirm(`Beat sheet: ${lc1(sheetState().text)}. Render anyway?`)) return;
       try {
         if (current.dirty) await page.save();
         const r = await api('reel-job', { method: 'POST', body: { slug, kind: job.dataset.job, force: job.hasAttribute('data-force') } });
@@ -2498,7 +2596,13 @@ async function reelEditor(el, page, slug) {
       b[t.dataset.k] = t.type === 'checkbox' ? t.checked : t.value;
       if (t.dataset.k === 'big') b.big = t.value.toUpperCase();
       touch();
-      if (t.type === 'checkbox') renderBeats();
+      if (t.type === 'checkbox' || t.tagName === 'SELECT') renderBeats();
+      return;
+    }
+    if (li && t.dataset.f2) {
+      const b = doc.beats[+li.dataset.i];
+      b.fields2[t.dataset.f2] = t.dataset.f2 === 'items' ? t.value.split('\n').map((s) => s.trim()).filter(Boolean) : t.value;
+      touch();
       return;
     }
     if (li && t.dataset.f) {

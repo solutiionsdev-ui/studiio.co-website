@@ -329,6 +329,9 @@ switch ("$method $action") {
     case 'POST reel-meta':
         respond(['reel' => reel_meta_update($str('slug'), array_intersect_key($in, array_flip(['title', 'status', 'client'])))]);
 
+    case 'POST reel-sheet':
+        respond(['reel' => reel_sheet_approve($str('slug'), $str('version'))]);
+
     case 'POST reel-beats':
         respond(reel_beats_save($str('slug'), $in['doc'] ?? null, ($in['version'] ?? null) !== null ? $str('version') : null));
 

@@ -217,32 +217,77 @@
  const ctx=(t,b,A,B)=>{const ws=b.ws,big=b.big||(ws[0]||'').toUpperCase();
   const FB=faceU(A,Math.min(B,DUR)).b;
   return {t,A,B,y:below(t),FB,fy:(v,c)=>Math.max(Math.min(v,c),FB+30),H:head(b.a,Math.min(b.end,DUR)),big,color:b.accent?'#F2632A':'#fff',brow:b.eyebrow,say:b.say,items:b.items,num:b.num,photos:b.photos,raw:b.raw,ws,w0:ws[0]||big,w1:ws[1]||big,w2:ws[2]||'done',txt:ws.join(' ')}};
+ // ---- The beat sheet: the transition into each beat, its camera move and its sound (REEL_CAMERA, REEL_TRANSITIONS, REEL_SOUNDS).
+ // Transitions are drawn around the start of the beat: seconds before / after it.
+ const TRW={blur:[.28,.3],flash:[.08,.35],dark:[.22,.28]};
+ const ss=x=>{x=cl(x);return x*x*(3-2*x)};   // smooth in and out
+ const trAmt=(b,t)=>{const w=TRW[b.tr];if(!w)return 0;const d=t-b.a;if(d<-w[0]||d>w[1])return 0;return d<0?ss(1+d/w[0]):1-ss(d/w[1])};
+ // Blur: the engine blurs the video wherever the glass layer is white (.g in glassmode). This element sits outside
+ // #root so the word captions aren't moved off it (the template moves captions off glass plates inside #root).
+ // The live preview has no glass layer, so there it shows as a pale veil.
+ let veil=null;
+ const blurVeil=o=>{if(!veil){veil=document.createElement('div');veil.className='g';document.body.appendChild(veil)}
+  veil.style.cssText=`position:absolute;left:0;top:0;width:1080px;height:1920px;border:0;border-radius:0;box-shadow:none;pointer-events:none;background:${window.STUDIIO_LIVE?`rgba(245,242,236,${(.6*o).toFixed(3)})`:'transparent'};opacity:${o.toFixed(3)};display:${o>.002?'block':'none'}`};
+ // Camera: a zoom video effect (engine/vfx.py). It starts at the beat (or at the first camera cut inside it when the beat
+ // starts just before one), stops 0.55 s before the next cut and needs 0.8 s. Keep in step with reel_camera_window() in reels.php.
+ const camRow=b=>{const a=b.a,e=Math.min(b.end,DUR),cuts=(window.SHOTS||[0]).map(Number).filter(c=>c>0).sort((x,y)=>x-y);
+  for(const s of [a,...cuts.filter(c=>c>a+.05&&c<e-.8)]){let end=e;const nx=cuts.find(c=>c>s+.05&&c<end+.5);if(nx!=null)end=Math.min(end,nx-.55);if(end-s<.8)continue;
+   const n=Math.max(2,Math.round((end-s)*10)),steps=b.cam==='punch'?[[0,1.3]]:b.cam==='step'?[[0,1],[.5,1.3],[1,1.6]]:Array.from({length:n},(_,i)=>[+(i/10).toFixed(2),+(1+.15*i/(n-1)).toFixed(4)]);
+   return [+s.toFixed(3),+end.toFixed(3),'zoom',{steps}]}
+  return null};
+ const SND={whoosh:'whoosh',pop:'pop',hit:'slam',glitch:'glitch'};
+ let MUTE=[],CAMT=new Set(),BIGT=new Set();
+ const tk=v=>(+v).toFixed(3);
+ // A sound cue stays unless its beat is silent, or the beat has its own sound (then the automatic word sounds go), or it is the
+ // whoosh the template adds for one of our camera moves (a big word starting at the same moment keeps its own whoosh).
+ const keep=x=>{if(MUTE.some(([a,b,kinds])=>x[0]>=a&&x[0]<b&&(!kinds||kinds.includes(x[1]))))return false;
+  if(x[1]==='air'&&CAMT.has(tk(x[0])))return BIGT.has(tk(x[0]))&&!SFX.some(y=>y[1]==='air'&&tk(y[0])===tk(x[0]));
+  return true};
+ if(typeof SFX!=='undefined'&&!SFX.studiioRaw){const raw=SFX.push;SFX.push=function(...xs){return raw.apply(this,xs.filter(keep))};SFX.studiioRaw=raw}
  const run=(t,layer)=>{let h='';
-  BEATS.forEach((b,k)=>{const r=R[b.effect];const fn=r&&r[layer];if(!fn)return;const [A,B]=span(b,k);if(!(t>A&&t<B))return;
-   const c=ctx(t,b,A,B);
-   if(layer==='f'&&r.g){const fu=faceU(Math.max(0,t-.3),t+.3);if(fu.b>1320||c.FB+20>c.y)return}   // close-up or no room under the chin
-   try{h+=fn(c)}catch(e){console.error('STUDIIO beat '+(k+1)+' ('+b.effect+'):',e)}});
-  if(layer==='f')(SB.vfx||[]).forEach(v=>{if(!(t>v.a&&t<v.b)||!v.caption)return;const cap=SAFE(v.caption);
-   if(v.kind==='window')h+=BANK.windowCaption(t,v.a,v.b,cap);else if(v.kind==='grid')h+=BANK.gridTitle(t,v.a,v.b,cap)});
+  BEATS.forEach((b,k)=>{const [A,B]=span(b,k);if(!(t>A&&t<B))return;
+   [b,b.alt].forEach(x=>{if(!x)return;const r=R[x.effect];const fn=r&&r[layer];if(!fn)return;
+    const c=ctx(t,x,A,B);
+    if(layer==='f'&&r.g){const fu=faceU(Math.max(0,t-.3),t+.3);if(fu.b>1320||c.FB+20>c.y)return}   // close-up or no room under the chin
+    try{h+=fn(c)}catch(e){console.error('STUDIIO beat '+(k+1)+' ('+x.effect+'):',e)}})});
+  if(layer==='f'){
+   (SB.vfx||[]).forEach(v=>{if(!(t>v.a&&t<v.b)||!v.caption)return;const cap=SAFE(v.caption);
+    if(v.kind==='window')h+=BANK.windowCaption(t,v.a,v.b,cap);else if(v.kind==='grid')h+=BANK.gridTitle(t,v.a,v.b,cap)});
+   let blur=0;
+   BEATS.forEach(b=>{const o=trAmt(b,t);if(!o)return;if(b.tr==='blur'){blur=Math.max(blur,o);return}
+    h+=`<div class="a" style="left:0;top:0;width:1080px;height:1920px;z-index:60;background:${b.tr==='flash'?'#fff':'#000'};opacity:${(o*(b.tr==='flash'?.9:1)).toFixed(3)}"></div>`});
+   blurVeil(blur)}
   return h};
  plates=t=>SB?run(t,'f'):autoPlates(t);
  backPlates=t=>SB?run(t,'b'):autoBack(t);
  let OWN=[];   // sound cues this bridge added to SFX (taken back out when the beats change)
+ const flds=f=>({say:SAFE(f.say),items:(f.items||[]).map(SAFE).filter(Boolean),num:SAFE(f.number),
+  photos:(f.photos||[]).filter(p=>/^[A-Za-z0-9._-]+\.(jpe?g|png|webp)$/i.test(p)).map(p=>'photos/'+p)});
  window.STUDIIO_APPLY=doc=>{
   if(!doc||!Array.isArray(doc.beats)||!doc.beats.length){SB=null;return}
   SB=doc;
-  BEATS=doc.beats.map(b=>{const f=b.fields||{};return {a:+b.a,end:+b.b,big:SAFE(b.big).trim().toUpperCase(),accent:!!b.accent,eyebrow:SAFE(b.eyebrow),sub:SAFE(b.sub),behind:!!b.behind,effect:String(b.effect||''),
-   raw:SAFE(b.text),ws:keyWords(+b.a,+b.b).map(SAFE),say:SAFE(f.say),items:(f.items||[]).map(SAFE).filter(Boolean),num:SAFE(f.number),
-   photos:(f.photos||[]).filter(p=>/^[A-Za-z0-9._-]+\.(jpe?g|png|webp)$/i.test(p)).map(p=>'photos/'+p)}});
+  BEATS=doc.beats.map(b=>{const x={a:+b.a,end:+b.b,big:SAFE(b.big).trim().toUpperCase(),accent:!!b.accent,eyebrow:SAFE(b.eyebrow),sub:SAFE(b.sub),behind:!!b.behind,effect:String(b.effect||''),
+   raw:SAFE(b.text),ws:keyWords(+b.a,+b.b).map(SAFE),cam:String(b.cam||''),tr:String(b.tr||''),snd:String(b.snd||''),...flds(b.fields||{})};
+   const e2=String(b.effect2||'');x.alt=e2&&e2!==x.effect&&e2!=='cta'&&R[e2]?{...x,effect:e2,...flds(b.fields2||{}),alt:null}:null;   // a second effect on the same beat
+   return x});
   BIG.length=0;
   BEATS.forEach((b,k)=>BIG.push([b.a,k===BEATS.length-1?DUR+1:b.end,b.big?b.big.split(/\s+/).map(w=>b.accent?w+'*':w).join(' '):'',b.sub,b.eyebrow,b.behind?1:0]));
-  window.SKIPBIG=new Set(BEATS.map((b,k)=>(!b.big||NOBIG.has(b.effect))?k:-1).filter(k=>k>=0));
+  BIGT=new Set(BIG.map(r=>tk(r[0])));
+  window.SKIPBIG=new Set(BEATS.map((b,k)=>(!b.big||NOBIG.has(b.effect)||(b.alt&&NOBIG.has(b.alt.effect)))?k:-1).filter(k=>k>=0));
   VFX.length=0;
   (doc.vfx||[]).forEach(v=>{const o={};if(v.color)o.color=v.color;VFX.push([+v.a,+v.b,String(v.kind),o])});
+  CAMT=new Set();
+  BEATS.forEach(b=>{if(!/^(punch|push|step)$/.test(b.cam))return;const row=camRow(b);if(!row||VFX.some(v=>v[0]<row[1]&&v[1]>row[0]))return;VFX.push(row);CAMT.add(tk(row[0]))});
+  VFX.sort((x,y)=>x[0]-y[0]);
   window.VFX=VFX;
   CTA.word=SAFE(doc.cta&&doc.cta.word).toUpperCase();CTA.gift=SAFE(doc.cta&&doc.cta.gift)||'FREE GUIDE';
   if(typeof SFX!=='undefined'){OWN.forEach(x=>{const i=SFX.indexOf(x);if(i>=0)SFX.splice(i,1)});OWN=[];
-   BEATS.forEach(b=>{const f=CUES[b.effect];if(!f)return;try{f(b).forEach(([t,k,v])=>{if(t>=0&&t<DUR){const x=[+t.toFixed(3),k,v];SFX.push(x);OWN.push(x)}})}catch(e){}})}
+   MUTE=[];BEATS.forEach(b=>{if(b.snd==='none')MUTE.push([b.a-.05,b.end-.05,null]);else if(SND[b.snd])MUTE.push([b.a-.05,b.a+.35,['air','whoosh','glitch']])});
+   const add=(x,force)=>{if(force||keep(x)){(SFX.studiioRaw||SFX.push).call(SFX,x);OWN.push(x)}};
+   BEATS.forEach(b=>{[b,b.alt].forEach(x=>{const f=x&&CUES[x.effect];if(!f)return;try{f(x).forEach(([t,k,v])=>{if(t>=0&&t<DUR)add([+t.toFixed(3),k,v])})}catch(e){}});
+    if(SND[b.snd])add([+Math.max(0,b.a-(b.tr?.06:0)).toFixed(3),SND[b.snd],.4],1);
+    else if(!b.snd&&b.tr==='blur')add([+Math.max(0,b.a-.2).toFixed(3),'whoosh',.3]);
+    else if(!b.snd&&b.tr==='flash')add([+b.a.toFixed(3),'slam',.2])})}
  };
  if(typeof STUDIIO_BEATS!=='undefined'&&!window.STUDIIO_BEATS_OFF)STUDIIO_APPLY(STUDIIO_BEATS);
 })();

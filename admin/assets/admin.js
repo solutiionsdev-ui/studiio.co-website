@@ -676,6 +676,7 @@ PAGES.inbox = async (el, page) => {
   if (!page.alive()) return;
   const C = (await api('crm-settings')).settings;
   let showKey = false;
+  let claudeKey = ''; // shown once, right after it's made
   let settingsOpen = false; // stays open across redraws (each save redraws the page)
   const STATUS = { sent: 'sent', approved: 'with n8n', dismissed: 'dismissed', done: 'done', failed: 'failed', pending: 'waiting' };
   const go = (o) => `#/pipeline/${o.client_id}?p=${o.project_id}`;
@@ -685,7 +686,7 @@ PAGES.inbox = async (el, page) => {
       <div class="crm-foot"><a class="btn btn-sm" href="${go(o)}">Open client</a><button class="btn btn-sm btn-primary" type="button" data-done>Done</button></div>
     </article>`
     : html`<article class="card inbox-card" data-id="${o.id}">
-      <div class="inbox-head"><div><b>${o.client}</b> <span class="muted">· ${o.project}</span><div class="sub">${v.templates[o.template] || o.template} · ${fmtDate(o.created_at)}${o.why ? ` · ${o.why}` : ''}</div></div>
+      <div class="inbox-head"><div><b>${o.client}</b> <span class="muted">· ${o.project}</span><div class="sub">${v.templates[o.template] || 'Message'} · ${fmtDate(o.created_at)}${o.why ? ` · ${o.why}` : ''}</div></div>
         ${o.status === 'failed' ? html`<span class="flag">not sent</span>` : html`<span class="tag">draft</span>`}</div>
       ${o.error ? html`<p class="note warn" style="margin:10px 0 0">${o.error}</p>` : ''}
       <div class="inbox-to">
@@ -712,7 +713,7 @@ PAGES.inbox = async (el, page) => {
       <section class="card section-gap"><h2>Recently</h2>
         ${v.recent.length ? html`<table class="table"><thead><tr><th>When</th><th>Client</th><th>What</th><th>Status</th></tr></thead><tbody>
           ${v.recent.map((o) => html`<tr data-href="${go(o)}" tabindex="0"><td><span class="mono">${fmtDate(o.sent_at || o.approved_at || o.created_at)}</span></td>
-            <td><b>${o.client}</b><div class="sub">${o.project}</div></td><td>${o.kind === 'notice' ? o.text : v.templates[o.template] || o.template}</td>
+            <td><b>${o.client}</b><div class="sub">${o.project}</div></td><td>${o.kind === 'notice' ? o.text : v.templates[o.template] || 'Message'}</td>
             <td><span class="status ${o.status === 'approved' ? 'sent' : o.status}">${STATUS[o.status] || o.status}</span>${o.via === 'n8n' ? html`<div class="sub">by n8n</div>` : ''}</td></tr>`)}
         </tbody></table>` : html`<p class="muted" style="margin:0">Nothing yet.</p>`}
       </section>
@@ -732,6 +733,13 @@ PAGES.inbox = async (el, page) => {
           <button class="btn btn-sm" type="button" data-new-key>${n8n.key ? 'Make a new key' : 'Make a key'}</button>
           <button class="btn btn-sm" type="button" data-test ${n8n.webhook_url && n8n.key ? '' : 'disabled'}>Send a test</button></div>
         <p class="muted" style="margin:10px 0 0">The admin sends each approved message to the webhook with the header <code>X-Studiio-Key</code>. n8n reports back to <code>${n8n.hooks}?action=sent</code> or <code>?action=failed</code> with <code>{"id": …}</code> and the same header. It can also read <code>?action=outbox</code>, or run the timed rules with <code>?action=tick</code>.${n8n.last_tick ? ` Rules last checked ${fmtDate(n8n.last_tick)}.` : ''}</p>
+        <h3 class="item-cat">Claude</h3>
+        <p class="muted" style="margin:0 0 8px">Lets Claude on your Mac or phone look up a client, list unpaid invoices and draft messages when you ask. It can’t send, delete, record payments or change settings, and it sees phone numbers and emails only masked, until you ask for the link to send a message.</p>
+        ${claudeKey ? html`<p class="note warn" style="margin:0 0 8px">Copy this key now: it isn’t shown again. Put it only in your Mac (the <code>setup</code> command), never in a chat.</p>
+          <div class="key-row"><input type="password" readonly value="${claudeKey}" aria-label="Claude key"><button class="btn btn-sm btn-primary" type="button" data-copy-claude>Copy</button></div>` : ''}
+        <div class="key-row"><span class="muted">${v.assistant.on ? `On since ${fmtDate(v.assistant.made_at)}${v.assistant.last_used ? `, last used ${fmtDate(v.assistant.last_used)}` : ', not used yet'}.` : 'Off.'}</span>
+          <button class="btn btn-sm" type="button" data-claude-key>${v.assistant.on ? 'Make a new key' : 'Make a key'}</button>
+          ${v.assistant.on ? html`<button class="btn btn-sm" type="button" data-claude-off>Turn off</button>` : ''}</div>
       </details>`);
   };
   const save = async (body, msg) => { try { v = await api('crm-auto-settings', { method: 'POST', body }); if (msg) toast(msg); render(); refreshBadges(); } catch (e) { showError(e); } };
@@ -770,6 +778,14 @@ PAGES.inbox = async (el, page) => {
     if (t.closest('[data-new-key]')) {
       if (v.n8n.key && !confirm('Make a new key? n8n stops working until you put the new key in it.')) return;
       await save({ new_key: 1 }, 'New key made. Put it in n8n.'); return;
+    }
+    if (t.closest('[data-copy-claude]')) { try { await navigator.clipboard.writeText(claudeKey); toast('Key copied.'); } catch (err) { toast('Copy didn’t work here; select the key and copy it.', 'warn'); } return; }
+    const claudeOp = t.closest('[data-claude-key]') ? 'make' : t.closest('[data-claude-off]') ? 'off' : '';
+    if (claudeOp) {
+      if (claudeOp === 'make' && v.assistant.on && !confirm('Make a new key? Claude stops working with clients until you put the new key on your Mac.')) return;
+      if (claudeOp === 'off' && !confirm('Turn this off? Claude can’t reach your clients until you make a new key.')) return;
+      try { const r = await api('crm-assistant-key', { method: 'POST', body: { op: claudeOp } }); claudeKey = r.assistant_key; v = r; toast(claudeOp === 'make' ? 'Key made. Copy it now.' : 'Off.'); render(); } catch (err) { showError(err); }
+      return;
     }
     if (t.closest('[data-test]')) { try { const r = await api('crm-n8n-test', { method: 'POST' }); toast(r.result === 'ok' ? 'n8n answered.' : r.result, r.result === 'ok' ? 'ok' : 'warn'); } catch (err) { showError(err); } }
   });

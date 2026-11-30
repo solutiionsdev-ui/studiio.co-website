@@ -1271,3 +1271,4 @@ require_once __DIR__ . '/crm-portal.php';
 require_once __DIR__ . '/crm-auto.php';
 require_once __DIR__ . '/crm-cycles.php';
 require_once __DIR__ . '/crm-sign.php';
+require_once __DIR__ . '/crm-assistant.php';

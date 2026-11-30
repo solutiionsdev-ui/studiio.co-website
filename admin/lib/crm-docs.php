@@ -497,6 +497,7 @@ function crm_doc_status(string $docId, string $status, string $by): string
         }
         $db['documents'][$k]['status'] = $status;
         $db['documents'][$k]['sent_at'] = $status === 'sent' ? ($d['sent_at'] ?: gmdate('c')) : '';
+        crm_auto_invoice_refresh($db, $docId);
         $i = crm_index($db['projects'], $d['project_id']);
         if ($i !== null) {
             crm_log($db, $db['projects'][$i], $by, 'document', crm_doc_title($d['type']) . ($d['type'] === 'invoice' ? " {$d['invoice_no']}" : '') . ($status === 'sent' ? ' marked as sent' : ' back to draft'));
@@ -552,9 +553,7 @@ function crm_message_draft(string $pid, string $key, string $docId = ''): array
     }
     $extra = ['link' => $link];
     if ($docId !== '' && $db['documents'][$k]['type'] === 'invoice') {
-        $inv = $db['documents'][$k];
-        $extra += ['invoice_no' => $inv['invoice_no'], 'invoice_amount' => crm_usd(max(0, (float) $inv['amount'] - crm_invoice_paid($db, $inv['id']))),
-            'invoice_due' => $inv['due_date'] !== '' ? crm_long_date($inv['due_date']) : lcfirst((string) (crm_tpl_json('labels')['invoice']['on_receipt'] ?? 'on receipt'))];
+        $extra += crm_invoice_vars($db, $db['documents'][$k]);
     }
     $vars = crm_doc_vars($db, $p, $c, $extra);
     return ['subject' => crm_tpl_text((string) ($tpls[$key]['subject'] ?? ''), $vars), 'text' => crm_tpl_text((string) $tpls[$key]['text'], $vars)];
@@ -1230,6 +1229,9 @@ function crm_template_errors(): array
         }
         if (!isset(crm_tpl_json('messages')['invoice_link'])) {
             $errors[] = 'invoice_link is missing (the message that sends an invoice).';
+        }
+        if (!isset(crm_tpl_json('messages')['invoice_reminder'])) {
+            $errors[] = 'invoice_reminder is missing (the reminder for an unpaid invoice).';
         }
         if (!isset(crm_tpl_json('messages')['intake_link'])) {
             $errors[] = 'intake_link is missing (the message that sends the questionnaire).';

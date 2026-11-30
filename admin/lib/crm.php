@@ -1065,6 +1065,7 @@ function crm_message_add(string $pid, array $in, string $by): string
                 $db['documents'][$k]['status'] = 'sent';
                 $db['documents'][$k]['sent_at'] = gmdate('c');
             }
+            crm_auto_invoice_refresh($db, $docId);
             crm_log($db, $p, $by, 'document', crm_doc_title($db['documents'][$k]['type']) . ' sent (' . CRM_MESSAGE_CHANNELS[$channel] . ')');
             if ($db['documents'][$k]['type'] === 'agreement') {
                 crm_invoice_auto_agreement($db, $p, $by);

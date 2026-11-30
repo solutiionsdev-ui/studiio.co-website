@@ -1416,7 +1416,7 @@ async function crmClientPage(el, page, id) {
     const panel = openPanel(html`
       <div class="drawer-head"><h2>${docId ? 'Send to the client' : 'Write a message'}</h2><button class="icon-btn" type="button" data-close aria-label="Close">✕</button></div>
       <form class="crm-form" data-compose>
-        ${docId ? '' : html`<label class="field">Template<select name="template"><option value="">Choose…</option>${Object.entries(C.messageTemplates).map(([k, v]) => html`<option value="${k}" ${k === template ? 'selected' : ''}>${v}</option>`)}</select></label>`}
+        ${docId ? '' : html`<label class="field">Template<select name="template"><option value="">Choose…</option>${Object.entries(C.messageTemplates).filter(([k]) => !k.startsWith('invoice_')).map(([k, v]) => html`<option value="${k}" ${k === template ? 'selected' : ''}>${v}</option>`)}</select></label>`}
         <label class="field">Message <span class="hint">Change anything before you send it.</span><textarea name="text" rows="9">${m.text}</textarea></label>
         <p class="muted" style="margin:0">${wa ? 'WhatsApp' : 'Your email'} opens with this text ready; you press send there, and it’s logged here.${wa ? '' : ' (Add the phone number with its country code to send on WhatsApp.)'}</p>
         <div class="crm-foot">

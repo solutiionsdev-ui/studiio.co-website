@@ -60,6 +60,11 @@
     "subject": "Invoice {{invoice_no}}: {{project_title}}",
     "text": "Hi {{contact_first_name}}, here is invoice {{invoice_no}} for {{project_title}}: {{invoice_amount}}, due {{invoice_due}}. {{link}}"
   },
+  "invoice_reminder": {
+    "label": "Invoice reminder",
+    "subject": "A quick reminder: invoice {{invoice_no}}",
+    "text": "Hi {{contact_first_name}}, a quick reminder about invoice {{invoice_no}} for {{project_title}}: {{invoice_amount}} is still open. {{link}}\nIf you have already paid, just send us the receipt and we will mark it as paid."
+  },
   "payment_thanks": {
     "label": "Payment received, thank you",
     "subject": "Payment received",

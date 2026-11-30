@@ -24,6 +24,8 @@ const CRM_RULES = [
     'intake_link' => ['Lead marked qualified → draft the intake questionnaire link', 'message'],
     'intake_reminder' => ['Intake not submitted after {{intake_reminder_days}} days → draft one reminder, then flag it for you', 'message'],
     'proposal_accepted' => ['Proposal accepted → make the agreement and the deposit invoice, draft the agreement message', 'step'],
+    'invoice_ready' => ['Deposit, first month or final invoice made → draft the message that sends it', 'message'],
+    'invoice_overdue' => ['Invoice still unpaid {{invoice_reminder_days}} days after it was due → draft one reminder; {{invoice_flag_days}} days after that, flag it for you', 'message'],
     'agreement_ready' => ['Agreement signed and deposit in → make the welcome pack, draft it, move to Onboarding (checklist)', 'step'],
     'checklist_reminder' => ['Required checklist items still waiting {{checklist_reminder_days_before_due}} days before their due date → draft a reminder, mark waiting on the client', 'message'],
     'kickoff_notice' => ['All required checklist items received → tell you to book the kickoff', 'notice'],
@@ -132,6 +134,17 @@ function crm_auto_recipient(array $c): array
     return ['channel' => $channel, 'whatsapp' => $wa, 'email' => $email];
 }
 
+/** The placeholders that come from the document a message sends: its link and, for an invoice, number, amount and due date. */
+function crm_auto_doc_vars(array $db, string $docId): array
+{
+    $k = $docId === '' ? null : crm_index($db['documents'], $docId);
+    if ($k === null) {
+        return ['link' => ''];
+    }
+    $doc = $db['documents'][$k];
+    return ['link' => crm_doc_link($doc)] + ($doc['type'] === 'invoice' ? crm_invoice_vars($db, $doc) : []);
+}
+
 /** Draft a client message from a template (inside a transaction). Returns the outbox row, or null if it already fired. */
 function crm_auto_draft(array &$db, array $p, string $rule, string $key, string $template, string $docId = '', string $why = ''): ?array
 {
@@ -143,12 +156,7 @@ function crm_auto_draft(array &$db, array $p, string $rule, string $key, string 
     if (!is_array($tpl)) {
         return null;
     }
-    $link = '';
-    if ($docId !== '') {
-        $k = crm_index($db['documents'], $docId);
-        $link = $k === null ? '' : crm_doc_link($db['documents'][$k]);
-    }
-    $vars = crm_doc_vars($db, $p, $c, ['link' => $link]);
+    $vars = crm_doc_vars($db, $p, $c, crm_auto_doc_vars($db, $docId));
     $to = crm_auto_recipient($c);
     $row = [
         'id' => crm_id(), 'business' => CRM_BUSINESS, 'client_id' => $p['client_id'], 'project_id' => $p['id'], 'kind' => 'message',
@@ -242,6 +250,62 @@ function crm_auto_proposal_accepted(array &$db, string $pid): void
     crm_invoice_auto_agreement($db, crm_project_fresh($db, $pid), 'automation');
     if ($agreement && !in_array($agreement['status'], ['signed', 'completed', 'sent', 'viewed'], true)) {
         crm_auto_draft($db, crm_project_fresh($db, $pid), 'proposal_accepted', "agreement_link:$pid", 'agreement_link', $agreement['id'], 'The proposal was accepted.');
+    }
+}
+
+/** A deposit, first-month or final invoice was made → draft the message that sends it. */
+function crm_auto_invoice(array &$db, array $p, array $inv, string $why): void
+{
+    if (crm_auto_on('invoice_ready') && $p['status'] === 'open') {
+        crm_auto_draft($db, crm_project_fresh($db, $p['id']), 'invoice_ready', "invoice:{$inv['id']}", 'invoice_link', $inv['id'], $why);
+    }
+}
+
+/** Is there nothing left to ask for with this message? (the invoice is gone, paid, already sent, or back to draft) */
+function crm_auto_invoice_stale(?array $inv, string $template): bool
+{
+    if ($inv === null || $inv['status'] === 'paid') {
+        return true;
+    }
+    return $template === 'invoice_reminder' ? $inv['sent_at'] === '' : $inv['sent_at'] !== '';
+}
+
+/**
+ * An invoice changed (sent, paid, part paid, back to draft, deleted) → keep its waiting drafts in
+ * step: drop the ones with nothing left to ask for, and rewrite the amount in the others. A draft
+ * Mario already edited and that failed to send keeps his words. Runs inside a transaction.
+ * What is dropped here gives its key back, so a reminder can come again if the invoice turns
+ * unpaid once more (a payment removed); one that Mario dismissed himself stays dismissed.
+ */
+function crm_auto_invoice_refresh(array &$db, string $invoiceId): void
+{
+    $k = crm_index($db['documents'], $invoiceId);
+    $inv = $k === null ? null : $db['documents'][$k];
+    if ($inv !== null && $inv['type'] !== 'invoice') {
+        return;
+    }
+    $done = $inv === null || $inv['status'] === 'paid';
+    foreach ($db['outbox'] as $n => $o) {
+        $open = in_array($o['status'], ['pending', 'failed'], true);
+        if ($o['kind'] === 'notice') {
+            if ($open && $done && in_array($o['key'], ["invoice_flag:$invoiceId", "invoice_unlinked:$invoiceId"], true)) {
+                $db['outbox'][$n] = ['status' => 'done', 'key' => $o['key'] . ':dropped', 'by' => 'automation', 'approved_at' => gmdate('c')] + $o;
+            }
+            continue;
+        }
+        if ($o['doc_id'] !== $invoiceId || !in_array($o['template'], ['invoice_link', 'invoice_reminder'], true)) {
+            continue;
+        }
+        if (($open && crm_auto_invoice_stale($inv, $o['template'])) || ($o['status'] === 'approved' && $done)) {
+            $db['outbox'][$n] = ['status' => 'dismissed', 'key' => $o['key'] . ':dropped', 'by' => 'automation', 'approved_at' => gmdate('c')] + $o;
+        } elseif ($o['status'] === 'pending') {
+            $p = crm_project_fresh($db, $o['project_id']);
+            $c = $db['clients'][crm_index($db['clients'], $o['client_id'])];
+            $tpl = crm_tpl_json('messages')[$o['template']] ?? [];
+            $vars = crm_doc_vars($db, $p, $c, crm_auto_doc_vars($db, $invoiceId));
+            $db['outbox'][$n]['subject'] = crm_tpl_text((string) ($tpl['subject'] ?? ''), $vars);
+            $db['outbox'][$n]['text'] = crm_tpl_text((string) ($tpl['text'] ?? ''), $vars);
+        }
     }
 }
 
@@ -372,6 +436,52 @@ function crm_handover_date(array $db, string $pid): string
     return $date;
 }
 
+/**
+ * Invoices the client has but hasn't paid: one drafted reminder N days after the due date (or after
+ * it was sent, when that is later), then a note for Mario. Payments recorded without an invoice
+ * might already cover it, so then Mario gets a note instead of the client getting a reminder.
+ */
+function crm_auto_overdue(array &$db, array $p): void
+{
+    if (!crm_auto_on('invoice_overdue') || $p['status'] === 'lost') {
+        return;
+    }
+    $today = crm_today();
+    $timing = crm_settings()['timing'];
+    $wait = (int) ($timing['invoice_reminder_days'] ?? 3);
+    $flag = (int) ($timing['invoice_flag_days'] ?? 7);
+    $loose = 0.0;
+    foreach ($db['payments'] as $pay) {
+        if ($pay['project_id'] === $p['id'] && ($pay['invoice_id'] ?? '') === '') {
+            $loose += (float) $pay['amount'];
+        }
+    }
+    $c = $db['clients'][crm_index($db['clients'], $p['client_id'])];
+    $who = $c['business_name'] ?: $c['contact_name'];
+    foreach (crm_invoices($db, $p['id']) as $inv) {
+        $left = round((float) $inv['amount'] - crm_invoice_paid($db, $inv['id']), 2);
+        if (!in_array($inv['status'], ['sent', 'viewed'], true) || $inv['sent_at'] === '' || $left <= 0) {
+            continue;
+        }
+        $due = max((string) $inv['due_date'], substr($inv['sent_at'], 0, 10));
+        if ($due > date('Y-m-d', (int) strtotime("$today -$wait days"))) {
+            continue;
+        }
+        if ($loose > 0) {
+            crm_auto_notice($db, $p, 'invoice_overdue', "invoice_unlinked:{$inv['id']}", "{$inv['invoice_no']} for $who looks unpaid (" . crm_usd($left) . '), but ' . crm_usd($loose)
+                . ' was recorded on this project without an invoice. If it paid this one, remove it and record it again on the invoice; otherwise remind the client yourself.');
+            continue;
+        }
+        crm_auto_draft($db, $p, 'invoice_overdue', "invoice_reminder:{$inv['id']}", 'invoice_reminder', $inv['id'],
+            "{$inv['invoice_no']} " . ($inv['due_date'] !== '' && $inv['due_date'] === $due ? 'was due ' : 'went out ') . crm_long_date($due) . " and isn't paid.");
+        foreach ($db['outbox'] as $o) {
+            if (($o['key'] ?? '') === "invoice_reminder:{$inv['id']}" && $o['status'] === 'sent' && substr($o['sent_at'], 0, 10) <= date('Y-m-d', (int) strtotime("$today -$flag days"))) {
+                crm_auto_notice($db, $p, 'invoice_overdue', "invoice_flag:{$inv['id']}", "{$inv['invoice_no']} for $who is still unpaid (" . crm_usd($left) . '), even after the reminder. Call them.');
+            }
+        }
+    }
+}
+
 /** Run the timed rules over every open project. Returns how many things it created. */
 function crm_auto_tick(): int
 {
@@ -382,6 +492,7 @@ function crm_auto_tick(): int
         $terms = crm_settings()['terms'];
         foreach ($db['projects'] as $p) {
             $pid = $p['id'];
+            crm_auto_overdue($db, $p); // also after the project is closed: the money is still owed
             if ($p['status'] !== 'open' && $p['stage'] !== 'follow_up') {
                 continue;
             }
@@ -591,6 +702,7 @@ function crm_outbox_mark_sent(array &$db, string $id, string $via, string $by): 
                 crm_invoice_auto_agreement($db, $db['projects'][$i], 'automation');
             }
         }
+        crm_auto_invoice_refresh($db, $o['doc_id']);
     }
     if ($i !== null) {
         crm_log($db, $db['projects'][$i], $via === 'n8n' ? 'n8n' : $by, 'message', 'Sent (' . (CRM_MESSAGE_CHANNELS[$o['channel']] ?? $o['channel']) . ($via === 'n8n' ? ', by n8n' : '') . '): ' . (crm_message_templates()[$o['template']] ?? $o['template']));
@@ -623,7 +735,7 @@ function crm_outbox_report(string $id, bool $sent, string $error = ''): void
         }
         if ($sent) {
             crm_outbox_mark_sent($db, $id, 'n8n', 'n8n');
-        } elseif ($db['outbox'][$k]['status'] !== 'sent') {
+        } elseif (!in_array($db['outbox'][$k]['status'], ['sent', 'dismissed'], true)) { // dropped meanwhile: nothing to retry
             $db['outbox'][$k]['status'] = 'failed';
             $db['outbox'][$k]['error'] = mb_substr($error !== '' ? $error : 'n8n could not send it', 0, 500);
         }

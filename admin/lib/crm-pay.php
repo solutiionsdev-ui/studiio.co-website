@@ -8,7 +8,8 @@
  * - A payment can be recorded against an invoice; the invoice becomes paid when its payments
  *   cover it, and its PDF is redrawn to show what was paid.
  * - Spec 5.4: sending the agreement drafts the deposit invoice (a retainer's first month), and
- *   the client's written approval drafts the final invoice. Drafts are never sent by themselves.
+ *   the client's written approval drafts the final invoice. Drafts are never sent by themselves;
+ *   the message that sends each one is drafted into Approvals (crm-auto.php, rule invoice_ready).
  * - How to pay (bank details, Whish number…) is kept privately in the data folder, not in the repo.
  */
 declare(strict_types=1);
@@ -32,6 +33,17 @@ function crm_invoice_paid(array $db, string $invoiceId): float
         }
     }
     return round($sum, 2);
+}
+
+/** The invoice's own placeholders in messages: number, what is still due, and when. */
+function crm_invoice_vars(array $db, array $inv): array
+{
+    return [
+        'invoice_no' => (string) $inv['invoice_no'],
+        'invoice_amount' => crm_usd(max(0, (float) $inv['amount'] - crm_invoice_paid($db, $inv['id']))),
+        'invoice_due' => $inv['due_date'] !== '' ? crm_long_date($inv['due_date'])
+            : lcfirst((string) (crm_tpl_json('labels')['invoice']['on_receipt'] ?? 'on receipt')),
+    ];
 }
 
 /** INV-2026-001, counting up within the year across all clients. */
@@ -215,6 +227,7 @@ function crm_invoice_sync(array &$db, string $invoiceId): void
         $db['documents'][$k]['paid_at'] = '';
     }
     crm_invoice_render($db, $invoiceId);
+    crm_auto_invoice_refresh($db, $invoiceId);
 }
 
 /** Make an invoice by hand. Returns the client id. */
@@ -240,6 +253,7 @@ function crm_invoice_delete(string $invoiceId, string $by): string
             throw new ApiError('This invoice has payments recorded against it. Remove those first.');
         }
         array_splice($db['documents'], $k, 1);
+        crm_auto_invoice_refresh($db, $invoiceId);
         $i = crm_index($db['projects'], $inv['project_id']);
         if ($i !== null) {
             crm_log($db, $db['projects'][$i], $by, 'invoice', "Invoice {$inv['invoice_no']} deleted");
@@ -264,13 +278,14 @@ function crm_invoice_auto_agreement(array &$db, array $p, string $by): void
     try {
         if ($p['track'] === 'retainer') {
             $start = (string) ($p['start_date'] ?? '');
-            crm_invoice_create($db, $p, 'monthly', ['month' => substr($start !== '' ? $start : crm_today(), 0, 7)], $by);
+            $inv = crm_invoice_create($db, $p, 'monthly', ['month' => substr($start !== '' ? $start : crm_today(), 0, 7)], $by);
         } else {
-            crm_invoice_create($db, $p, 'deposit', [], $by);
+            $inv = crm_invoice_create($db, $p, 'deposit', [], $by);
         }
     } catch (ApiError $e) {
-        // nothing to draft: the admin can still make it by hand
+        return; // nothing to draft: the admin can still make it by hand
     }
+    crm_auto_invoice($db, $p, $inv, 'It goes with the agreement.');
 }
 
 /** Spec 5.4: the client approved in writing → draft the final invoice for what is left. */
@@ -285,10 +300,11 @@ function crm_invoice_auto_final(array &$db, array $p, string $by): void
         }
     }
     try {
-        crm_invoice_create($db, $p, 'final', [], $by);
+        $inv = crm_invoice_create($db, $p, 'final', [], $by);
     } catch (ApiError $e) {
-        // the whole price is already invoiced
+        return; // the whole price is already invoiced
     }
+    crm_auto_invoice($db, $p, $inv, 'The client approved the work.');
 }
 
 /* --------------------------------------------------------------------------

@@ -79,7 +79,9 @@
     "intake_reminder_days": 3,
     "checklist_reminder_days_before_due": 2,
     "testimonial_days_after_handover": 3,
-    "renewal_notice_days": 10
+    "renewal_notice_days": 10,
+    "invoice_reminder_days": 3,
+    "invoice_flag_days": 7
   },
   "next_actions": {
     "lead": "Call or message them, then mark qualified or lost",

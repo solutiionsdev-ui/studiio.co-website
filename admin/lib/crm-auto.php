@@ -145,26 +145,29 @@ function crm_auto_doc_vars(array $db, string $docId): array
     return ['link' => crm_doc_link($doc)] + ($doc['type'] === 'invoice' ? crm_invoice_vars($db, $doc) : []);
 }
 
-/** Draft a client message from a template (inside a transaction). Returns the outbox row, or null if it already fired. */
-function crm_auto_draft(array &$db, array $p, string $rule, string $key, string $template, string $docId = '', string $why = ''): ?array
+/** A waiting outbox message, filled in from its template (empty without one). Not added to the outbox yet. */
+function crm_outbox_row(array $db, array $p, string $rule, string $key, string $template, string $docId = '', string $why = ''): array
 {
-    if (crm_auto_fired($db, $key)) {
-        return null;
-    }
     $c = $db['clients'][crm_index($db['clients'], $p['client_id'])];
-    $tpl = crm_tpl_json('messages')[$template] ?? null;
-    if (!is_array($tpl)) {
-        return null;
-    }
+    $tpl = crm_tpl_json('messages')[$template] ?? [];
     $vars = crm_doc_vars($db, $p, $c, crm_auto_doc_vars($db, $docId));
     $to = crm_auto_recipient($c);
-    $row = [
+    return [
         'id' => crm_id(), 'business' => CRM_BUSINESS, 'client_id' => $p['client_id'], 'project_id' => $p['id'], 'kind' => 'message',
         'rule' => $rule, 'key' => $key, 'template' => $template, 'why' => $why, 'doc_id' => $docId,
         'channel' => $to['channel'], 'to_whatsapp' => $to['whatsapp'], 'to_email' => $to['email'],
-        'subject' => crm_tpl_text((string) ($tpl['subject'] ?? ''), $vars), 'text' => crm_tpl_text((string) $tpl['text'], $vars),
+        'subject' => crm_tpl_text((string) ($tpl['subject'] ?? ''), $vars), 'text' => crm_tpl_text((string) ($tpl['text'] ?? ''), $vars),
         'status' => 'pending', 'created_at' => gmdate('c'), 'approved_at' => '', 'sent_at' => '', 'via' => '', 'error' => '', 'by' => '',
     ];
+}
+
+/** Draft a client message from a template (inside a transaction). Returns the outbox row, or null if it already fired. */
+function crm_auto_draft(array &$db, array $p, string $rule, string $key, string $template, string $docId = '', string $why = ''): ?array
+{
+    if (crm_auto_fired($db, $key) || !is_array(crm_tpl_json('messages')[$template] ?? null)) {
+        return null;
+    }
+    $row = crm_outbox_row($db, $p, $rule, $key, $template, $docId, $why);
     $db['outbox'][] = $row;
     crm_log($db, $p, 'automation', 'automation', 'Drafted for your approval: ' . (crm_message_templates()[$template] ?? $template));
     if (in_array($template, crm_auto_settings()['auto_send'], true) && crm_n8n_connected()) {
@@ -663,12 +666,16 @@ function crm_outbox_approve(string $id, array $in, string $by): array
             return ['client_id' => $o['client_id'], 'open' => '', 'queued' => true, 'error' => $db['outbox'][$k]['error']];
         }
         crm_outbox_mark_sent($db, $id, 'manual', $by);
-        $o = $db['outbox'][$k];
-        $open = $channel === 'whatsapp'
-            ? 'https://wa.me/' . $o['to_whatsapp'] . '?text=' . rawurlencode($o['text'])
-            : 'mailto:' . rawurlencode($o['to_email']) . '?subject=' . rawurlencode($o['subject']) . '&body=' . rawurlencode($o['text']);
-        return ['client_id' => $o['client_id'], 'open' => $open, 'queued' => false, 'error' => ''];
+        return ['client_id' => $o['client_id'], 'open' => crm_outbox_open($db['outbox'][$k]), 'queued' => false, 'error' => ''];
     });
+}
+
+/** The WhatsApp or email link that opens with this message ready. */
+function crm_outbox_open(array $o): string
+{
+    return $o['channel'] === 'whatsapp'
+        ? 'https://wa.me/' . $o['to_whatsapp'] . '?text=' . rawurlencode($o['text'])
+        : 'mailto:' . rawurlencode($o['to_email']) . '?subject=' . rawurlencode($o['subject']) . '&body=' . rawurlencode($o['text']);
 }
 
 /** Sent: write it to the message log and mark the linked document sent (inside a transaction). */
@@ -777,6 +784,7 @@ function crm_inbox(): array
         'autoSend' => $s['auto_send'],
         'n8n' => ['connected' => crm_n8n_connected(), 'webhook_url' => $s['webhook_url'], 'key' => $s['key'], 'last_tick' => $s['last_tick'],
             'hooks' => crm_public_base() . '/admin/hooks.php'],
+        'assistant' => ['on' => crm_assistant_settings()['hash'] !== '', 'made_at' => crm_assistant_settings()['made_at'], 'last_used' => crm_assistant_settings()['last_used']],
     ];
 }
 

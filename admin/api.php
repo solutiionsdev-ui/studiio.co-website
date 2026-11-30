@@ -294,6 +294,17 @@ switch ("$method $action") {
     case 'POST crm-auto-tick':
         respond(['made' => crm_auto_tick()] + crm_inbox());
 
+    case 'POST crm-assistant-key': // the key comes back once, here; only its hash is kept
+        $key = '';
+        if ($str('op') === 'make') {
+            $key = crm_assistant_new_key();
+        } elseif ($str('op') === 'off') {
+            crm_assistant_off();
+        } else {
+            throw new ApiError('Unknown operation.');
+        }
+        respond(['assistant_key' => $key] + crm_inbox());
+
     case 'POST crm-n8n-test':
         respond(['result' => crm_n8n_test()]);
 

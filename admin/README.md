@@ -99,6 +99,13 @@ Nothing is sent automatically. PDFs are made by the admin itself (`lib/pdf.php`)
 
 Until n8n is connected, **Approve and send** opens WhatsApp or your email on the device you're using, with the message ready, and logs it. The n8n address and key are kept privately in the data folder (`crm/automation.json`), never in Git.
 
+**Asking Claude about clients** (`lib/crm-assistant.php`, `assistant.php`, `tools/assistant.php`): "send a reminder to client X", "who hasn't paid?", "what's waiting?".
+
+- Once: online, **Approvals → Settings → Claude → Make a key** and copy it; on this Mac run `~/.local/bin/php admin/tools/assistant.php setup` and paste it (it goes into the Keychain). Then ask Claude Code, on the Mac or from the phone (Remote Control). **Turn off** stops it at once.
+- Claude finds the client, drafts the message into **Approvals** and shows you the text; after your yes it gives you the WhatsApp or email link, you press send, and it is logged when you say you sent it. The link needs a code tied to exactly the text and recipient you saw, so a draft that changed has to be shown again. With n8n connected there is no link: you approve it in Approvals.
+- It can't send, delete, record payments, move stages or change settings, its drafts never go out by themselves (also with a ticked template), and it can't drop the automatic ones. It sees names, projects, stages, next actions, unpaid invoices and drafts; phone numbers and emails are masked until you ask for the link. Every draft is in the activity log.
+- The key is stored only as a SHA-256 (`crm/assistant.json`, private data folder), works only on `assistant.php`, and is separate from n8n's. Limits: 120 calls per 10 minutes, 30 drafts an hour, 20 wrong keys per 10 minutes.
+
 **Retainer cycles** (phase 6):
 
 - For a retainer, stages 7 to 9 repeat every month. The **Monthly cycles** card (retainer projects) has one month each: the content plan (write it, **Share the plan with the client**; the client approves it by typing their name on the portal or asks for changes), the shoot visits used out of **Shoot visits per month** (Project details; unused ones don't roll over unless `unused_visits_roll_over` says so), the deliverables due, delivered (set when the client approves that month's files, or by hand), and the month's invoice. **Close the month** when it's done.
@@ -176,6 +183,8 @@ admin/
   lib/crm-portal.php the client portal: deliverables in rounds, client uploads, feedback, approval, signing
   lib/crm-auto.php   automation rules, the Approvals inbox, sending through n8n
   lib/crm-cycles.php retainer months: plan, visits, deliverables, invoice, renewal, ending the retainer
+  assistant.php      the address Claude's client command calls (its own key): find, unpaid, drafts, draft, link, sent
+  lib/crm-assistant.php  what that command can do; tools/assistant.php is the command itself
   hooks.php          the address n8n calls (key in the X-Studiio-Key header): outbox, sent, failed, tick
   lib/pdf.php        small PDF writer (Helvetica, the STUDIIO logo from img/studiio-logo.svg), no libraries
   crm/studiio.co/    Pipeline settings.json and client-facing templates/ (read from disk, blocked from the web)
